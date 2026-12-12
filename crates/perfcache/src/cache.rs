@@ -1,0 +1,328 @@
+//! The L1 cache handle and its builder.
+
+use std::borrow::Borrow;
+use std::fmt;
+use std::hash::{BuildHasher, Hash, RandomState};
+use std::marker::PhantomData;
+use std::num::NonZero;
+use std::sync::Arc;
+
+use crate::clock::{Clock, SystemClock, nanos};
+use crate::shard::{Lookup, NEVER, Nanos, Shard, entry_overhead};
+use crate::weigh::Weigh;
+
+/// Default shard counts never leave a shard smaller than this many bytes.
+const MIN_SHARD_CAPACITY: u64 = 64 * 1024;
+const SHARDS_PER_CPU: usize = 4;
+
+/// Configures and builds a [`Cache`].
+pub struct CacheBuilder<K, V, S = RandomState> {
+    capacity: u64,
+    shards: Option<usize>,
+    clock: Arc<dyn Clock>,
+    hasher: S,
+    types: PhantomData<fn() -> (K, V)>,
+}
+
+impl<K, V> CacheBuilder<K, V> {
+    /// Starts a cache that holds at most `capacity` bytes of entry weight.
+    #[must_use]
+    pub fn new(capacity: u64) -> Self {
+        Self {
+            capacity,
+            shards: None,
+            clock: Arc::new(SystemClock::new()),
+            hasher: RandomState::new(),
+            types: PhantomData,
+        }
+    }
+}
+
+impl<K, V, S> CacheBuilder<K, V, S> {
+    /// Sets the number of shards, rounded up to a power of two.
+    ///
+    /// The default is 4 per CPU, rounded up to a power of two, reduced so each shard
+    /// gets at least 64 KiB. Each shard holds an equal share of the capacity, which
+    /// also caps the weight of a single entry.
+    #[must_use]
+    pub fn shards(mut self, shards: usize) -> Self {
+        self.shards = Some(shards.max(1).next_power_of_two());
+        self
+    }
+
+    /// Replaces the clock used for expiry, for example with a
+    /// [`ManualClock`](crate::ManualClock) in tests.
+    #[must_use]
+    pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Replaces the hasher used for sharding, lookups and frequency counts.
+    #[must_use]
+    pub fn hasher<T>(self, hasher: T) -> CacheBuilder<K, V, T> {
+        CacheBuilder {
+            capacity: self.capacity,
+            shards: self.shards,
+            clock: self.clock,
+            hasher,
+            types: PhantomData,
+        }
+    }
+
+    /// Builds the cache.
+    #[must_use]
+    pub fn build(self) -> Cache<K, V, S>
+    where
+        K: Eq,
+        V: Clone,
+    {
+        let count = self.shards.unwrap_or_else(|| default_shards(self.capacity));
+        let base = self.capacity / count as u64;
+        let extra = self.capacity % count as u64;
+        let shards = (0..count as u64)
+            .map(|i| Shard::new(base + u64::from(i < extra)))
+            .collect();
+        Cache {
+            inner: Arc::new(Inner {
+                shards,
+                shard_mask: count - 1,
+                hasher: self.hasher,
+                clock: self.clock,
+                capacity: self.capacity,
+                overhead: entry_overhead::<K, V>(),
+            }),
+        }
+    }
+}
+
+fn default_shards(capacity: u64) -> usize {
+    let cpus = std::thread::available_parallelism().map_or(1, NonZero::get);
+    let by_cpu = (cpus * SHARDS_PER_CPU).next_power_of_two();
+    let fit = (capacity / MIN_SHARD_CAPACITY).max(1);
+    let by_size = usize::try_from(1u64 << fit.ilog2()).unwrap_or(usize::MAX);
+    by_cpu.min(by_size)
+}
+
+/// A bounded, concurrent in-process cache with W-TinyLFU eviction.
+///
+/// Cloning is cheap and every clone shares the same entries. Capacity is in bytes:
+/// an entry weighs its key's and value's [`Weigh`] lengths plus a fixed overhead
+/// for the cache's own bookkeeping (see [`Cache::entry_weight`]).
+pub struct Cache<K, V, S = RandomState> {
+    inner: Arc<Inner<K, V, S>>,
+}
+
+struct Inner<K, V, S> {
+    shards: Box<[Shard<K, V>]>,
+    shard_mask: usize,
+    hasher: S,
+    clock: Arc<dyn Clock>,
+    capacity: u64,
+    overhead: u64,
+}
+
+impl<K, V, S> Clone for Cache<K, V, S> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<K, V, S> fmt::Debug for Cache<K, V, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Cache")
+            .field("capacity", &self.inner.capacity)
+            .field("shards", &self.inner.shards.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<K, V> Cache<K, V> {
+    /// Starts building a cache that holds at most `capacity` bytes of entry weight.
+    #[must_use]
+    pub fn builder(capacity: u64) -> CacheBuilder<K, V> {
+        CacheBuilder::new(capacity)
+    }
+}
+
+impl<K, V, S> Cache<K, V, S>
+where
+    K: Hash + Eq + Weigh,
+    V: Clone + Weigh,
+    S: BuildHasher,
+{
+    /// Returns a clone of the key's value, or `None` if it is absent.
+    pub fn get<Q>(&self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let hash = self.hash(key);
+        match self.shard(hash).lookup(hash, key, self.now()) {
+            Lookup::Fresh(value) | Lookup::Stale(value) => Some(value),
+            Lookup::Expired | Lookup::Missing => None,
+        }
+    }
+
+    /// Stores a value, replacing any previous value for the key.
+    ///
+    /// Returns `false` if the entry was not kept: it is heavier than a shard's
+    /// capacity, or the eviction policy rated it less popular than the entry it
+    /// would replace. In both cases any previous value for the key is removed.
+    pub fn insert(&self, key: K, value: V) -> bool {
+        self.insert_at(key, value, NEVER, NEVER)
+    }
+
+    /// Removes the key's entry and returns its value.
+    pub fn remove<Q>(&self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let hash = self.hash(key);
+        self.shard(hash)
+            .remove_if(hash, key, |_| true)
+            .map(|entry| entry.value)
+    }
+
+    /// Removes every entry.
+    pub fn clear(&self) {
+        for shard in &self.inner.shards {
+            drop(shard.clear());
+        }
+    }
+
+    /// Returns the weight an entry with this key and value would have.
+    pub fn entry_weight(&self, key: &K, value: &V) -> u64 {
+        (key.weigh() as u64)
+            .saturating_add(value.weigh() as u64)
+            .saturating_add(self.inner.overhead)
+    }
+
+    fn insert_at(&self, key: K, value: V, expires_at: Nanos, refresh_at: Nanos) -> bool {
+        let hash = self.hash(&key);
+        let weight = self.entry_weight(&key, &value);
+        self.shard(hash)
+            .insert(hash, key, value, weight, expires_at, refresh_at)
+            .stored
+    }
+
+    fn hash<Q: Hash + ?Sized>(&self, key: &Q) -> u64 {
+        self.inner.hasher.hash_one(key)
+    }
+
+    fn now(&self) -> Nanos {
+        nanos(self.inner.clock.now())
+    }
+}
+
+impl<K, V, S> Cache<K, V, S> {
+    /// Returns the total weight of the entries held. It never exceeds the capacity.
+    pub fn weighted_size(&self) -> u64 {
+        self.inner.shards.iter().map(Shard::weight).sum()
+    }
+
+    /// Returns the number of entries held.
+    pub fn entry_count(&self) -> usize {
+        self.inner.shards.iter().map(Shard::len).sum()
+    }
+
+    /// Returns the configured capacity in bytes.
+    pub fn capacity(&self) -> u64 {
+        self.inner.capacity
+    }
+
+    /// Returns the number of shards.
+    pub fn shard_count(&self) -> usize {
+        self.inner.shards.len()
+    }
+
+    fn shard(&self, hash: u64) -> &Shard<K, V> {
+        // The table uses the low bits and the tag the top bits, so shard by the middle.
+        &self.inner.shards[(hash >> 32) as usize & self.inner.shard_mask]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cache(capacity: u64) -> Cache<u64, Vec<u8>> {
+        Cache::builder(capacity).shards(1).build()
+    }
+
+    #[test]
+    fn stores_replaces_and_removes() {
+        let cache = cache(1 << 20);
+        assert!(cache.insert(1, vec![1; 10]));
+        assert_eq!(cache.get(&1), Some(vec![1; 10]));
+        assert!(cache.insert(1, vec![2; 20]));
+        assert_eq!(cache.get(&1), Some(vec![2; 20]));
+        assert_eq!(cache.entry_count(), 1);
+        assert_eq!(cache.weighted_size(), cache.entry_weight(&1, &vec![2; 20]));
+        assert_eq!(cache.remove(&1), Some(vec![2; 20]));
+        assert_eq!(cache.get(&1), None);
+        assert_eq!(cache.remove(&1), None);
+        assert_eq!(cache.weighted_size(), 0);
+    }
+
+    #[test]
+    fn looks_up_by_borrowed_key() {
+        let cache: Cache<String, String> = Cache::builder(1 << 20).build();
+        cache.insert("k".to_owned(), "v".to_owned());
+        assert_eq!(cache.get("k").as_deref(), Some("v"));
+        assert_eq!(cache.remove("k").as_deref(), Some("v"));
+    }
+
+    #[test]
+    fn refuses_entries_heavier_than_a_shard() {
+        let cache = cache(1_000);
+        let small = vec![0; 10];
+        assert!(cache.insert(1, small.clone()));
+        let heavy = vec![0; 1_000];
+        assert!(!cache.insert(2, heavy.clone()));
+        assert!(!cache.insert(1, heavy));
+        assert_eq!(
+            cache.get(&1),
+            None,
+            "a refused replacement removes the old value"
+        );
+        assert_eq!(cache.weighted_size(), 0);
+    }
+
+    #[test]
+    fn clear_removes_everything() {
+        let cache = cache(1 << 20);
+        for key in 0..100 {
+            cache.insert(key, vec![0; 8]);
+        }
+        cache.clear();
+        assert_eq!(cache.entry_count(), 0);
+        assert_eq!(cache.weighted_size(), 0);
+        assert!(cache.insert(5, vec![0; 8]));
+    }
+
+    #[test]
+    fn weight_counts_key_value_and_overhead() {
+        let cache = cache(1 << 20);
+        let overhead = entry_overhead::<u64, Vec<u8>>();
+        assert_eq!(cache.entry_weight(&1, &vec![0; 100]), 8 + 100 + overhead);
+    }
+
+    #[test]
+    fn shard_count_respects_capacity_and_cpus() {
+        assert_eq!(default_shards(0), 1);
+        assert_eq!(default_shards(MIN_SHARD_CAPACITY * 3), 2);
+        let cpus = std::thread::available_parallelism().map_or(1, NonZero::get);
+        assert_eq!(
+            default_shards(u64::MAX),
+            (cpus * SHARDS_PER_CPU).next_power_of_two()
+        );
+        let cache: Cache<u64, u64> = Cache::builder(10_000).shards(5).build();
+        assert_eq!(cache.shard_count(), 8);
+        let total: u64 = cache.inner.shards.iter().map(|s| s.capacity()).sum();
+        assert_eq!(total, 10_000);
+    }
+}

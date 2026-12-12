@@ -45,6 +45,9 @@ pub struct FrequencySketch {
 }
 
 impl FrequencySketch {
+    /// Bytes allocated per unit of capacity, before rounding up to a power of two.
+    pub const BYTES_PER_ENTRY: usize = 8 + DOORKEEPER_BITS_PER_ENTRY / 8;
+
     /// Creates a sketch sized for about `capacity` cached entries.
     ///
     /// Counters halve after `10 * capacity` accesses. A capacity of 0 is treated as 1.
@@ -66,6 +69,12 @@ impl FrequencySketch {
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    /// Returns the bytes allocated for counters and the doorkeeper.
+    #[must_use]
+    pub fn allocation_size(&self) -> usize {
+        (self.table.len() + self.doorkeeper.bits.len()) * size_of::<u64>()
     }
 
     /// Grows the sketch to at least `entries`, rounded up to a power of two.
@@ -388,6 +397,10 @@ mod tests {
             1024 * DOORKEEPER_BITS_PER_ENTRY
         );
         assert_eq!(sketch.sample_size, 10_000);
+        assert_eq!(
+            sketch.allocation_size(),
+            1024 * FrequencySketch::BYTES_PER_ENTRY
+        );
         assert_eq!(clamp_capacity(usize::MAX), MAX_CAPACITY);
     }
 }

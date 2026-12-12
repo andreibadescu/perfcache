@@ -51,7 +51,10 @@ crates. Later changes add `perfcache-server` and `perfcache-bench`.
   accesses in a lossy per-shard ring buffer that is drained under the lock in
   batches, so a read does not take the policy lock.
 - **Weight.** Capacity is in bytes. Each entry weighs key length plus value length
-  plus a fixed overhead measured in a test.
+  plus a fixed overhead for its table slot, policy node and sketch share. The
+  overhead assumes the worst case just after the table and node list double, so the
+  capacity bounds real allocations. A test checks this against allocation sizes:
+  for `u64` keys and values it is 208 bytes, and the measured peak was 186.
 - **Time.** All expiry uses an injectable clock so tests are deterministic.
 - **`get_or_load`.** A per-key in-flight map holds a shared future. The first caller
   runs the loader and the others await the same result. Errors are delivered to

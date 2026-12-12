@@ -86,10 +86,13 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Bytes of bookkeeping per entry slot, not counting spare capacity.
+    pub const NODE_BYTES: usize = size_of::<Node>();
+
     /// Creates a policy that holds at most `capacity` units of weight.
     #[must_use]
     pub fn new(capacity: u64) -> Self {
-        let window_capacity = capacity * WINDOW_PERCENT / 100;
+        let window_capacity = percent(capacity, WINDOW_PERCENT);
         Self {
             sketch: FrequencySketch::new(INITIAL_SKETCH_ENTRIES),
             nodes: Vec::new(),
@@ -97,7 +100,7 @@ impl Policy {
             lists: [List::EMPTY; 3],
             capacity,
             window_capacity,
-            protected_capacity: (capacity - window_capacity) * PROTECTED_PERCENT / 100,
+            protected_capacity: percent(capacity - window_capacity, PROTECTED_PERCENT),
         }
     }
 
@@ -123,6 +126,18 @@ impl Policy {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Returns the bytes allocated for entry bookkeeping and the frequency sketch.
+    ///
+    /// Each part at most doubles past what its entries need, so per entry this stays
+    /// below `2 * (NODE_BYTES + size_of::<NodeId>() + FrequencySketch::BYTES_PER_ENTRY)`
+    /// plus the sketch's initial size.
+    #[must_use]
+    pub fn allocation_size(&self) -> usize {
+        self.nodes.capacity() * Self::NODE_BYTES
+            + self.free.capacity() * size_of::<NodeId>()
+            + self.sketch.allocation_size()
     }
 
     /// Returns the total weight of one segment.
@@ -382,6 +397,11 @@ impl Policy {
     }
 }
 
+fn percent(value: u64, percent: u64) -> u64 {
+    // At most `value`, so the result fits back in a u64.
+    (u128::from(value) * u128::from(percent) / 100) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +417,13 @@ mod tests {
         let policy = Policy::new(10_000);
         assert_eq!(policy.window_capacity, 100);
         assert_eq!(policy.protected_capacity, 7_920);
+    }
+
+    #[test]
+    fn largest_capacity_does_not_overflow() {
+        let mut policy = Policy::new(u64::MAX);
+        assert_eq!(policy.window_capacity, u64::MAX / 100);
+        assert!(insert(&mut policy, 1, u64::MAX / 2).0.is_some());
     }
 
     #[test]

@@ -14,7 +14,7 @@
 
 ## 3. L1 cache
 
-- [ ] 3.1 Sharded store with byte weights, lossy read buffers and an injectable clock
+- [x] 3.1 Sharded store with byte weights, lossy read buffers and an injectable clock
 - [ ] 3.2 TTL expiry
 - [ ] 3.3 `get_or_load` with one load per key and error delivery to every waiter
 - [ ] 3.4 Stale-while-revalidate
@@ -30,8 +30,8 @@
 - PASS | Checks refuse to run on the host | ./check on the macOS host | exit 2 with "Missing STARTER_WORKSPACE=1", no cargo output
 - PASS | Only the project folder is visible in the VM | findmnt, find /Users -maxdepth 3, test -e for host .ssh, .docker, .colima, Library, SSH_AUTH_SOCK | one virtiofs mount ~/p/perfcache, host paths absent, SSH_AUTH_SOCK unset, ~/.ssh has only authorized_keys
 - PASS | VM services are not exposed | python3 http.server on 0.0.0.0:18080 in the VM, curl from the host | HTTP 200 inside; host to 127.0.0.1 and LAN <host LAN address> refused (curl 7), guest 192.168.5.3 timed out (curl 28)
-- BLOCKED | Capacity is never exceeded | not run | not implemented yet
-- BLOCKED | Hot keys survive a one-time scan | not run | not implemented yet
+- PASS | Capacity is never exceeded | scripts/dev-vm run cargo test -p perfcache --test eviction capacity_is_never_exceeded (debug and --release) | 16 writers wrote 10 x 1 MiB with varying value sizes while 4 readers and a sampler ran; every sample <= 1048576, final 1044988; all 2607 present keys held their last written value and matched entry_count
+- PASS | Hot keys survive a one-time scan | scripts/dev-vm run cargo test -p perfcache --test eviction hot_keys_survive_a_one_time_scan | capacity of 2,000 entries, 8 shards; 1,000 hot keys read 100 times then 1,000,000 cold keys read once; 984 of 1000 hot keys kept. Fails with 0 kept if reads never reach the policy
 - BLOCKED | Expired entry is not served | not run | not implemented yet
 - BLOCKED | Concurrent misses trigger one load | not run | not implemented yet
 - BLOCKED | Loader failure reaches every waiter | not run | not implemented yet
