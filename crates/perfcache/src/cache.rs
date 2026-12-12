@@ -6,6 +6,7 @@ use std::hash::{BuildHasher, Hash, RandomState};
 use std::marker::PhantomData;
 use std::num::NonZero;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::clock::{Clock, SystemClock, nanos};
 use crate::shard::{Lookup, NEVER, Nanos, Shard, entry_overhead};
@@ -18,6 +19,7 @@ const SHARDS_PER_CPU: usize = 4;
 /// Configures and builds a [`Cache`].
 pub struct CacheBuilder<K, V, S = RandomState> {
     capacity: u64,
+    time_to_live: Option<Duration>,
     shards: Option<usize>,
     clock: Arc<dyn Clock>,
     hasher: S,
@@ -30,6 +32,7 @@ impl<K, V> CacheBuilder<K, V> {
     pub fn new(capacity: u64) -> Self {
         Self {
             capacity,
+            time_to_live: None,
             shards: None,
             clock: Arc::new(SystemClock::new()),
             hasher: RandomState::new(),
@@ -39,6 +42,14 @@ impl<K, V> CacheBuilder<K, V> {
 }
 
 impl<K, V, S> CacheBuilder<K, V, S> {
+    /// Sets how long entries stay readable after they are written. The default is
+    /// no expiry. [`Cache::insert_with_ttl`] overrides it per entry.
+    #[must_use]
+    pub fn time_to_live(mut self, ttl: Duration) -> Self {
+        self.time_to_live = Some(ttl);
+        self
+    }
+
     /// Sets the number of shards, rounded up to a power of two.
     ///
     /// The default is 4 per CPU, rounded up to a power of two, reduced so each shard
@@ -63,6 +74,7 @@ impl<K, V, S> CacheBuilder<K, V, S> {
     pub fn hasher<T>(self, hasher: T) -> CacheBuilder<K, V, T> {
         CacheBuilder {
             capacity: self.capacity,
+            time_to_live: self.time_to_live,
             shards: self.shards,
             clock: self.clock,
             hasher,
@@ -90,6 +102,7 @@ impl<K, V, S> CacheBuilder<K, V, S> {
                 hasher: self.hasher,
                 clock: self.clock,
                 capacity: self.capacity,
+                time_to_live: self.time_to_live,
                 overhead: entry_overhead::<K, V>(),
             }),
         }
@@ -119,6 +132,7 @@ struct Inner<K, V, S> {
     hasher: S,
     clock: Arc<dyn Clock>,
     capacity: u64,
+    time_to_live: Option<Duration>,
     overhead: u64,
 }
 
@@ -153,16 +167,22 @@ where
     V: Clone + Weigh,
     S: BuildHasher,
 {
-    /// Returns a clone of the key's value, or `None` if it is absent.
+    /// Returns a clone of the key's value, or `None` if it is absent or expired.
+    /// An expired entry is removed.
     pub fn get<Q>(&self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
         let hash = self.hash(key);
-        match self.shard(hash).lookup(hash, key, self.now()) {
+        let now = self.now();
+        match self.shard(hash).lookup(hash, key, now) {
             Lookup::Fresh(value) | Lookup::Stale(value) => Some(value),
-            Lookup::Expired | Lookup::Missing => None,
+            Lookup::Expired => {
+                self.remove_expired(hash, key, now);
+                None
+            }
+            Lookup::Missing => None,
         }
     }
 
@@ -171,8 +191,17 @@ where
     /// Returns `false` if the entry was not kept: it is heavier than a shard's
     /// capacity, or the eviction policy rated it less popular than the entry it
     /// would replace. In both cases any previous value for the key is removed.
+    ///
+    /// The entry expires after the cache's time to live, if one is set.
     pub fn insert(&self, key: K, value: V) -> bool {
-        self.insert_at(key, value, NEVER, NEVER)
+        let expires_at = self.deadline(self.inner.time_to_live);
+        self.insert_at(key, value, expires_at, NEVER)
+    }
+
+    /// Stores a value that expires `ttl` after now, like [`Cache::insert`].
+    pub fn insert_with_ttl(&self, key: K, value: V, ttl: Duration) -> bool {
+        let expires_at = self.deadline(Some(ttl));
+        self.insert_at(key, value, expires_at, NEVER)
     }
 
     /// Removes the key's entry and returns its value.
@@ -199,6 +228,22 @@ where
         (key.weigh() as u64)
             .saturating_add(value.weigh() as u64)
             .saturating_add(self.inner.overhead)
+    }
+
+    fn remove_expired<Q>(&self, hash: u64, key: &Q, now: Nanos)
+    where
+        K: Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        // Another thread may have written a fresh value since the lookup.
+        drop(
+            self.shard(hash)
+                .remove_if(hash, key, |entry| entry.is_expired(now)),
+        );
+    }
+
+    fn deadline(&self, after: Option<Duration>) -> Nanos {
+        after.map_or(NEVER, |after| self.now().saturating_add(nanos(after)))
     }
 
     fn insert_at(&self, key: K, value: V, expires_at: Nanos, refresh_at: Nanos) -> bool {

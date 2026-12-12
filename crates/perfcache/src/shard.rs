@@ -26,6 +26,12 @@ pub(crate) struct Entry<K, V> {
     refresh_at: Nanos,
 }
 
+impl<K, V> Entry<K, V> {
+    pub(crate) fn is_expired(&self, now: Nanos) -> bool {
+        self.expires_at <= now
+    }
+}
+
 /// What a lookup found.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Lookup<V> {
@@ -83,7 +89,7 @@ impl<K: Eq, V: Clone> Shard<K, V> {
         let Some(entry) = map.find(hash, |e| e.key.borrow() == key) else {
             return Lookup::Missing;
         };
-        if entry.expires_at <= now {
+        if entry.is_expired(now) {
             return Lookup::Expired;
         }
         let (value, node, stale) = (entry.value.clone(), entry.node, entry.refresh_at <= now);

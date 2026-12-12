@@ -55,7 +55,10 @@ crates. Later changes add `perfcache-server` and `perfcache-bench`.
   overhead assumes the worst case just after the table and node list double, so the
   capacity bounds real allocations. A test checks this against allocation sizes:
   for `u64` keys and values it is 208 bytes, and the measured peak was 186.
-- **Time.** All expiry uses an injectable clock so tests are deterministic.
+- **Time.** All expiry uses an injectable clock so tests are deterministic. A read
+  never returns an expired entry and removes it. Expired entries that are never read
+  again stay until eviction pushes them out, which costs capacity but not
+  correctness. A timer wheel can reclaim them earlier if benchmarks show it matters.
 - **`get_or_load`.** A per-key in-flight map holds a shared future. The first caller
   runs the loader and the others await the same result. Errors are delivered to
   every waiter and never cached. Each entry has a refresh time and an expiry time.
