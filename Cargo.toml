@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/perfcache-core", "crates/perfcache", "crates/perfcache-server"]
+members = ["crates/perfcache-core", "crates/perfcache", "crates/perfcache-server", "crates/perfcache-bench"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,8 +10,10 @@ publish = false
 
 [workspace.dependencies]
 hashbrown = { version = "0.17.2", default-features = false }
+hdrhistogram = { version = "7.6.0", default-features = false }
 moka = { version = "0.12.16", default-features = false }
 perfcache-core = { path = "crates/perfcache-core" }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", default-features = false }
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_64"] }

@@ -1,0 +1,60 @@
+# Benchmark targets for scripts/bench. Every image is pinned by digest, every target
+# gets the same CPU and memory limits, and the network has no outbound access.
+# Run through scripts/bench, which starts one target at a time.
+name: perfcache-bench
+
+# CPUs are pinned with cpuset rather than limited with a CFS quota: a quota
+# throttles every thread for the rest of its period once spent, which showed up
+# as 8 ms stalls in the load generator. One target runs at a time on CPUs 0-1.
+x-target: &target
+  cpuset: "0-1"
+  mem_limit: 2g
+  networks: [bench]
+  healthcheck:
+    interval: 1s
+    timeout: 2s
+    retries: 20
+
+networks:
+  bench:
+    internal: true
+
+services:
+  perfcache:
+    <<: *target
+    # The release binary built in the VM, on the same Ubuntu release as the VM.
+    image: ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 # noble-20261110
+    volumes: ["${BENCH_BIN_DIR:?}:/bench:ro"]
+    command: ["sh", "-c", "${BENCH_BREAK_PERFCACHE:-} exec /bench/perfcache-server --memory-limit ${BENCH_MAXMEMORY_MI:-1536}Mi --max-value-size 64Ki --shards 16"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7471 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+
+  redis:
+    <<: *target
+    image: redis@sha256:61b05b563092d4dcf03353c73d60e7a3b085c2807dff7491579b886e2f1b0b75 # 8.10.4
+    command: ["sh", "-c", "${BENCH_BREAK_REDIS:-} exec redis-server --maxmemory ${BENCH_MAXMEMORY_MI:-1536}mb --maxmemory-policy allkeys-lru --save '' --appendonly no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+
+  valkey:
+    <<: *target
+    image: valkey/valkey@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70 # 9.2.1
+    command: ["sh", "-c", "${BENCH_BREAK_VALKEY:-} exec valkey-server --maxmemory ${BENCH_MAXMEMORY_MI:-1536}mb --maxmemory-policy allkeys-lru --save '' --appendonly no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+
+  dragonfly:
+    <<: *target
+    image: docker.dragonflydb.io/dragonflydb/dragonfly@sha256:94891bb22ce2fb0f7a5a3ff1bb3b2fbbc5830e2523293e47723d87fa3e5b1184 # v2.1.0
+    entrypoint: ["sh", "-c", "${BENCH_BREAK_DRAGONFLY:-} exec dragonfly --logtostderr --proactor_threads=2 --cache_mode=true --maxmemory=${BENCH_MAXMEMORY_MI:-1536}mb --dbfilename=''"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6379 && printf 'PING\\r\\n' >&3 && head -c 5 <&3 | grep -q PONG"]
+
+  harness:
+    image: ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 # noble-20261110
+    cpuset: "2-4"
+    mem_limit: 4g
+    networks: [bench]
+    volumes: ["${BENCH_BIN_DIR:?}:/bench:ro", "${BENCH_OUT_DIR:?}:/out"]
+    entrypoint: ["/bench/perfcache-bench"]
+    profiles: [harness]

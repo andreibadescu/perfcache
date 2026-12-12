@@ -1,0 +1,392 @@
+//! The latency, stampede and efficiency suites.
+
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hdrhistogram::Histogram;
+use serde_json::{Value, json};
+use tokio::task::JoinSet;
+
+use crate::target::{BoxError, INSTANCES, Target};
+use crate::workload::{Rng, Zipf, key_name, value};
+
+pub const ZIPF_S: f64 = 0.99;
+pub const READ_RATIO: f64 = 0.95;
+/// Requests in flight before the open-loop generator declares the target saturated.
+const MAX_IN_FLIGHT: usize = 50_000;
+
+#[derive(Debug, Clone)]
+pub struct LatencyRepeat {
+    pub p50_us: f64,
+    pub p99_us: f64,
+    pub p999_us: f64,
+    pub max_us: f64,
+    pub throughput: f64,
+    pub reads: u64,
+    pub read_misses: u64,
+    pub writes: u64,
+    pub errors: u64,
+    /// How late the generator started requests, a floor for what latency can show.
+    pub start_lag_p999_us: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct LatencyResult {
+    pub keys: u64,
+    pub rate: f64,
+    pub duration_s: f64,
+    pub repeats: Vec<LatencyRepeat>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StampedeResult {
+    pub readers: usize,
+    pub load_ms: u64,
+    pub ttl_ms: u64,
+    pub method: String,
+    pub calls: Vec<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EfficiencyResult {
+    pub limit_mib: u64,
+    pub keys: u64,
+    pub requests: u64,
+    pub hits: u64,
+    pub memory_used_bytes: u64,
+}
+
+pub struct LatencyOptions {
+    pub keys: u64,
+    pub rate: f64,
+    pub duration: Duration,
+    pub repeats: usize,
+}
+
+/// Open-loop read latency: requests start on a fixed schedule and latency runs from
+/// the scheduled start, so time spent queued behind a slow target is counted.
+pub async fn latency(
+    target: Arc<Target>,
+    options: &LatencyOptions,
+) -> Result<LatencyResult, BoxError> {
+    preload(&target, options.keys).await?;
+    let zipf = Arc::new(Zipf::new(options.keys, ZIPF_S));
+    phase(&target, &zipf, options.rate, Duration::from_secs(2), 0).await?;
+    let mut repeats = Vec::new();
+    for repeat in 0..options.repeats {
+        repeats.push(
+            phase(
+                &target,
+                &zipf,
+                options.rate,
+                options.duration,
+                repeat as u64 + 1,
+            )
+            .await?,
+        );
+    }
+    Ok(LatencyResult {
+        keys: options.keys,
+        rate: options.rate,
+        duration_s: options.duration.as_secs_f64(),
+        repeats,
+    })
+}
+
+async fn preload(target: &Arc<Target>, keys: u64) -> Result<(), BoxError> {
+    let mut tasks = JoinSet::new();
+    for key in 0..keys {
+        if tasks.len() >= 512 {
+            tasks.join_next().await.expect("tasks are running")??;
+        }
+        let target = target.clone();
+        tasks.spawn(async move {
+            target
+                .set(key as usize, &key_name(key), value(key, 0), None)
+                .await
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        done??;
+    }
+    Ok(())
+}
+
+struct Recorder {
+    reads: Mutex<Histogram<u64>>,
+    writes: Mutex<Histogram<u64>>,
+    read_misses: AtomicU64,
+    errors: AtomicU64,
+}
+
+async fn phase(
+    target: &Arc<Target>,
+    zipf: &Arc<Zipf>,
+    rate: f64,
+    duration: Duration,
+    seed: u64,
+) -> Result<LatencyRepeat, BoxError> {
+    let histogram =
+        || Mutex::new(Histogram::new_with_bounds(1, 60_000_000_000, 3).expect("valid bounds"));
+    let recorder = Arc::new(Recorder {
+        reads: histogram(),
+        writes: histogram(),
+        read_misses: AtomicU64::new(0),
+        errors: AtomicU64::new(0),
+    });
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let interval = Duration::from_secs_f64(1.0 / rate);
+    // A generous head start: starting the generator thread took up to 10 ms, and
+    // every request it starts late counts as latency.
+    let start = Instant::now() + Duration::from_millis(250);
+    let end = start + duration;
+    let runtime = tokio::runtime::Handle::current();
+    let (target_for_generator, zipf, recorder_for_generator, counter) = (
+        target.clone(),
+        zipf.clone(),
+        recorder.clone(),
+        in_flight.clone(),
+    );
+    // The generator runs on its own thread so the schedule does not wait for the
+    // runtime's workers. It spins until each start, which costs one CPU.
+    let generator = tokio::task::spawn_blocking(move || -> Result<Histogram<u64>, String> {
+        let mut lag =
+            Histogram::<u64>::new_with_bounds(1, 60_000_000_000, 3).expect("valid bounds");
+        let mut rng = Rng::new(seed);
+        let mut sent: u64 = 0;
+        loop {
+            let due = start + interval.mul_f64(sent as f64);
+            if due >= end {
+                return Ok(lag);
+            }
+            let now = Instant::now();
+            if due > now {
+                // Sleeps in this VM overshoot by up to 10 ms, so only long waits sleep,
+                // and they wake 15 ms early to spin the rest.
+                let left = due - now;
+                if left > Duration::from_millis(20) {
+                    std::thread::sleep(left - Duration::from_millis(15));
+                } else {
+                    std::hint::spin_loop();
+                }
+                continue;
+            }
+            lag.saturating_record(
+                u64::try_from((now - due).as_nanos())
+                    .unwrap_or(u64::MAX)
+                    .max(1),
+            );
+            if counter.load(Ordering::Acquire) >= MAX_IN_FLIGHT {
+                return Err(format!(
+                    "target saturated at {rate} requests/s: {MAX_IN_FLIGHT} requests in flight"
+                ));
+            }
+            let key = zipf.key(rng.unit());
+            let read = rng.unit() < READ_RATIO;
+            let instance = (sent % INSTANCES as u64) as usize;
+            let (target, recorder, counter) = (
+                target_for_generator.clone(),
+                recorder_for_generator.clone(),
+                counter.clone(),
+            );
+            counter.fetch_add(1, Ordering::AcqRel);
+            runtime.spawn(async move {
+                let name = key_name(key);
+                let outcome = if read {
+                    target
+                        .get(instance, &name)
+                        .await
+                        .map(|found| found.is_none())
+                } else {
+                    target
+                        .set(instance, &name, value(key, sent), None)
+                        .await
+                        .map(|()| false)
+                };
+                let nanos = u64::try_from(due.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                match outcome {
+                    Ok(missed) => {
+                        let histogram = if read {
+                            &recorder.reads
+                        } else {
+                            &recorder.writes
+                        };
+                        histogram
+                            .lock()
+                            .expect("histogram lock")
+                            .saturating_record(nanos.max(1));
+                        if missed {
+                            recorder.read_misses.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    Err(_) => {
+                        recorder.errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                counter.fetch_sub(1, Ordering::AcqRel);
+            });
+            sent += 1;
+        }
+    });
+    let lag = generator.await??;
+    while in_flight.load(Ordering::Acquire) > 0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let elapsed = start.elapsed();
+    let reads = recorder.reads.lock().expect("histogram lock");
+    let writes = recorder.writes.lock().expect("histogram lock");
+    let us = |nanos: u64| nanos as f64 / 1_000.0;
+    Ok(LatencyRepeat {
+        p50_us: us(reads.value_at_quantile(0.50)),
+        p99_us: us(reads.value_at_quantile(0.99)),
+        p999_us: us(reads.value_at_quantile(0.999)),
+        max_us: us(reads.max()),
+        throughput: (reads.len() + writes.len()) as f64 / elapsed.as_secs_f64(),
+        reads: reads.len(),
+        read_misses: recorder.read_misses.load(Ordering::Relaxed),
+        writes: writes.len(),
+        errors: recorder.errors.load(Ordering::Relaxed),
+        start_lag_p999_us: us(lag.value_at_quantile(0.999)),
+    })
+}
+
+/// 1,000 readers read one hot key across its expiry. perfcache uses `get_or_load`,
+/// the others plain cache-aside. Counts calls to the simulated data source.
+pub async fn stampede(
+    target: Arc<Target>,
+    readers: usize,
+    repeats: usize,
+) -> Result<StampedeResult, BoxError> {
+    let load_time = Duration::from_millis(2);
+    let ttl = Duration::from_millis(1_000);
+    let mut calls = Vec::new();
+    for repeat in 0..repeats {
+        let key = format!("hot:{repeat}").into_bytes();
+        target.set(0, &key, vec![b'h'; 200], Some(ttl)).await?;
+        let seeded = Instant::now();
+        for instance in 0..INSTANCES {
+            target.get(instance, &key).await?;
+        }
+        tokio::time::sleep_until((seeded + ttl - Duration::from_millis(100)).into()).await;
+        let stop = seeded + ttl + Duration::from_millis(500);
+        let counted = Arc::new(AtomicUsize::new(0));
+        let mut tasks = JoinSet::new();
+        for reader in 0..readers {
+            let (target, key, counted) = (target.clone(), key.clone(), counted.clone());
+            tasks.spawn(async move {
+                while Instant::now() < stop {
+                    target
+                        .read_through(reader, &key, load_time, ttl, &counted)
+                        .await?;
+                    tokio::task::yield_now().await;
+                }
+                Ok::<_, BoxError>(())
+            });
+        }
+        while let Some(done) = tasks.join_next().await {
+            done??;
+        }
+        calls.push(counted.load(Ordering::Relaxed) as u64);
+    }
+    let method = if matches!(*target, Target::Perfcache { .. }) {
+        "get_or_load"
+    } else {
+        "cache-aside"
+    };
+    Ok(StampedeResult {
+        readers,
+        load_ms: 2,
+        ttl_ms: 1_000,
+        method: method.into(),
+        calls,
+    })
+}
+
+/// Replays a Zipf key trace with cache-aside at one memory limit: warm up, then
+/// count hits. A hit is any read answered by the cache, L1 or L2 for perfcache.
+pub async fn efficiency(
+    target: Arc<Target>,
+    keys: u64,
+    limit_mib: u64,
+    warm: u64,
+    measured: u64,
+) -> Result<EfficiencyResult, BoxError> {
+    let zipf = Arc::new(Zipf::new(keys, ZIPF_S));
+    replay(&target, &zipf, warm, 1).await?;
+    let hits = replay(&target, &zipf, measured, 2).await?;
+    let memory_used_bytes = target.memory_used().await?;
+    Ok(EfficiencyResult {
+        limit_mib,
+        keys,
+        requests: measured,
+        hits,
+        memory_used_bytes,
+    })
+}
+
+async fn replay(
+    target: &Arc<Target>,
+    zipf: &Arc<Zipf>,
+    requests: u64,
+    seed: u64,
+) -> Result<u64, BoxError> {
+    const WORKERS: u64 = 128;
+    let mut tasks = JoinSet::new();
+    for worker in 0..WORKERS {
+        let (target, zipf) = (target.clone(), zipf.clone());
+        tasks.spawn(async move {
+            let mut rng = Rng::new(seed * 1_000 + worker);
+            let mut hits = 0;
+            for _ in 0..requests / WORKERS {
+                let key = zipf.key(rng.unit());
+                let name = key_name(key);
+                if target.get(worker as usize, &name).await?.is_some() {
+                    hits += 1;
+                } else {
+                    target
+                        .set(worker as usize, &name, value(key, 0), None)
+                        .await?;
+                }
+            }
+            Ok::<_, BoxError>(hits)
+        });
+    }
+    let mut hits = 0;
+    while let Some(done) = tasks.join_next().await {
+        hits += done??;
+    }
+    Ok(hits)
+}
+
+impl LatencyResult {
+    pub fn to_json(&self) -> Value {
+        let repeats: Vec<Value> = self
+            .repeats
+            .iter()
+            .map(|r| {
+                json!({
+                    "p50_us": r.p50_us, "p99_us": r.p99_us, "p999_us": r.p999_us, "max_us": r.max_us,
+                    "throughput": r.throughput, "reads": r.reads, "read_misses": r.read_misses,
+                    "writes": r.writes, "errors": r.errors, "start_lag_p999_us": r.start_lag_p999_us,
+                })
+            })
+            .collect();
+        json!({ "keys": self.keys, "rate": self.rate, "duration_s": self.duration_s, "repeats": repeats })
+    }
+}
+
+impl StampedeResult {
+    pub fn to_json(&self) -> Value {
+        json!({ "readers": self.readers, "load_ms": self.load_ms, "ttl_ms": self.ttl_ms, "method": self.method, "calls": self.calls })
+    }
+}
+
+impl EfficiencyResult {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "limit_mib": self.limit_mib, "keys": self.keys, "requests": self.requests,
+            "hits": self.hits, "memory_used_bytes": self.memory_used_bytes,
+        })
+    }
+}

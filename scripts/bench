@@ -1,0 +1,101 @@
+#!/bin/sh
+# Run the benchmark suites against perfcache, Redis, Valkey and Dragonfly inside the
+# development VM, one target at a time, and write a report to .artifacts/bench/.
+#
+#   scripts/dev-vm run scripts/bench
+#
+# BENCH_TARGETS, BENCH_SUITES and BENCH_LIMITS_MIB narrow a run. BENCH_QUICK=1
+# shortens every suite for a smoke run. BENCH_BREAK=<target> makes that target's
+# container fail its health check, to test failure reporting.
+set -eu
+cd "$(dirname "$0")/.."
+[ "${STARTER_WORKSPACE:-}" = 1 ] || { echo 'Run inside the development VM: scripts/dev-vm run scripts/bench' >&2; exit 2; }
+
+targets=${BENCH_TARGETS:-perfcache redis valkey dragonfly}
+suites=${BENCH_SUITES:-latency stampede efficiency}
+# Dragonfly needs at least 256 MiB per thread, so 512 MiB with 2 CPUs.
+limits=${BENCH_LIMITS_MIB:-512 1024}
+if [ "${BENCH_QUICK:-0}" = 1 ]; then
+    latency_args='--keys 20000 --rate 5000 --duration-s 2 --repeats 2'
+    stampede_args='--repeats 2'
+    efficiency_args='--keys 50000 --requests 100000'
+    limits=${BENCH_LIMITS_MIB:-512}
+else
+    latency_args='--keys 1000000 --rate 30000 --duration-s 10 --repeats 5'
+    stampede_args='--repeats 5'
+    efficiency_args='--keys 4000000 --requests 2000000'
+fi
+
+out=$PWD/.artifacts/bench/$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$out"
+cargo build --quiet --locked --release -p perfcache-server -p perfcache-bench
+export BENCH_BIN_DIR="$PWD/target/release" BENCH_OUT_DIR="$out"
+case "${BENCH_BREAK:-}" in
+    '') ;;
+    perfcache|redis|valkey|dragonfly)
+        export "BENCH_BREAK_$(echo "$BENCH_BREAK" | tr '[:lower:]' '[:upper:]')=echo broken on purpose >&2; exit 3;" ;;
+    *) echo "BENCH_BREAK must name a target" >&2; exit 2 ;;
+esac
+compose() { docker compose -f bench/compose.yaml -p perfcache-bench "$@"; }
+cleanup() { compose --profile harness down --volumes --remove-orphans --timeout 5 >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+cleanup
+
+# Run one suite against one target. Arguments: target suite result-name maxmemory-MiB harness-args...
+run() {
+    target=$1 suite=$2 name=$3 memory=$4
+    shift 4
+    echo "== $target $suite ${memory}Mi"
+    if ! BENCH_MAXMEMORY_MI=$memory compose up --detach --wait --wait-timeout 60 "$target" > "$out/$name.up.log" 2>&1; then
+        reason="container failed its health check: $(tail -n 1 "$out/$name.up.log" | tr -d '"')"
+        logs=$(compose logs --no-color --tail 3 "$target" 2>&1 | tr '\n' ' ' | tr -d '"' | cut -c1-300)
+        compose run --rm --no-deps harness failed --target "$target" --suite "$suite" \
+            --reason "$reason; logs: $logs" --out "/out/$name.json" >/dev/null 2>&1 || true
+        echo "   FAILED: $reason"
+    elif ! compose run --rm --no-deps harness run --target "$target" --host "$target" --suite "$suite" \
+            --out "/out/$name.json" "$@"; then
+        echo "   FAILED during the run"
+    fi
+    compose rm --stop --force --volumes "$target" >/dev/null 2>&1 || true
+}
+
+for target in $targets; do
+    for suite in $suites; do
+        case $suite in
+            latency) run "$target" latency "$target-latency" 1536 $latency_args ;;
+            stampede) run "$target" stampede "$target-stampede" 1536 $stampede_args ;;
+            efficiency)
+                for limit in $limits; do
+                    # perfcache's L2 gets half the budget; its four L1 caches share the rest.
+                    memory=$limit
+                    [ "$target" = perfcache ] && memory=$((limit / 2))
+                    run "$target" efficiency "$target-efficiency-$limit" "$memory" --limit-mib "$limit" $efficiency_args
+                done ;;
+            *) echo "unknown suite $suite" >&2; exit 2 ;;
+        esac
+    done
+done
+
+# Environment details for the report.
+cpu=$(lscpu | sed -n 's/^Model name: *//p' | head -n 1)
+vendor=$(lscpu | sed -n 's/^Vendor ID: *//p' | head -n 1)
+json_escape() { printf '%s' "$1" | tr -d '"\\' | tr '\n' ' '; }
+images=$(sed -n 's/^ *image: *\([^ ]*\) *# *\(.*\)$/\2 \1/p' bench/compose.yaml | sort -u | tr '\n' ';')
+cat > "$out/env.json" <<JSON
+{
+  "date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "perfcache commit": "$(git rev-parse HEAD)$(git diff --quiet HEAD -- . ':(exclude).artifacts' || echo ' (uncommitted changes)')",
+  "cpu": "$(json_escape "$vendor $cpu"), $(nproc) CPUs in the VM",
+  "memory": "$(json_escape "$(free -h | awk '/^Mem:/ {print $2}') in the VM")",
+  "kernel": "$(uname -sr)",
+  "docker": "$(docker version --format '{{.Server.Version}}')",
+  "images": "$(json_escape "$images")",
+  "limits": "each target pinned to CPUs 0-1 with 2 GiB; harness pinned to CPUs 2-4 with 4 GiB; CPU 5 left to the VM; internal network without outbound access",
+  "perfcache layout": "4 application instances, each with an L1, in the harness container"
+}
+JSON
+compose run --rm --no-deps harness report --dir /out > /dev/null && status=0 || status=$?
+echo "Report: $out/report.md"
+[ "$status" -eq 0 ] || echo "Some targets failed; see the report." >&2
+exit "$status"

@@ -19,7 +19,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+    // available_parallelism honours a container's CPU quota, so the runtime does not
+    // start more busy threads than the quota allows and get throttled.
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads)
         .enable_all()
         .build()
     {
