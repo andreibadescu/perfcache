@@ -2,10 +2,10 @@
 
 ## 1. Development environment
 
-- [ ] 1.1 Add `scripts/dev-vm` to create the `perfcache` Colima profile (ARM64, 6 CPUs, 12 GiB), mount only this folder, set no network address, ignore all guest port forwards, and provision pinned Rust, Docker, kind, Helm, kubectl, Trivy, jq, RTK and Tokrim with `STARTER_WORKSPACE=1`
-- [ ] 1.2 Create the Cargo workspace with `perfcache-core` and `perfcache`, `rust-toolchain.toml`, `Cargo.lock`, `deny.toml` and `/target` in `.gitignore`
-- [ ] 1.3 Configure `quality` with `cargo fmt --check`, `cargo clippy -D warnings`, a locked strict build and `cargo test`
-- [ ] 1.4 Verify the mount, network and host-refusal scenarios and record the commands in the README
+- [x] 1.1 Add `scripts/dev-vm` to create the `perfcache` Colima profile (ARM64, 6 CPUs, 12 GiB), mount only this folder, set no network address, ignore all guest port forwards, and provision pinned Rust, Docker, kind, Helm, kubectl, Trivy, jq, RTK and Tokrim with `STARTER_WORKSPACE=1`
+- [x] 1.2 Create the Cargo workspace with `perfcache-core` and `perfcache`, `rust-toolchain.toml`, `Cargo.lock`, `deny.toml` and `/target` in `.gitignore`
+- [x] 1.3 Configure `quality` with `cargo fmt --check`, `cargo clippy -D warnings`, a locked strict build and `cargo test`
+- [x] 1.4 Verify the mount, network and host-refusal scenarios and record the commands in the README
 
 ## 2. Eviction policy
 
@@ -26,10 +26,10 @@
 
 ## Evidence
 
-- BLOCKED | Clean checkout passes checks in the development VM | not run | not implemented yet
-- BLOCKED | Checks refuse to run on the host | not run | not implemented yet
-- BLOCKED | Only the project folder is visible in the VM | not run | not implemented yet
-- BLOCKED | VM services are not exposed | not run | not implemented yet
+- PASS | Clean checkout passes checks in the development VM | git clone of 84b2c7a into /tmp/clean in the VM, then ./check | exit 0; fmt, clippy, build and cargo deny clean, no warnings, 4 test suites ok with 0 tests
+- PASS | Checks refuse to run on the host | ./check on the macOS host | exit 2 with "Missing STARTER_WORKSPACE=1", no cargo output
+- PASS | Only the project folder is visible in the VM | findmnt, find /Users -maxdepth 3, test -e for host .ssh, .docker, .colima, Library, SSH_AUTH_SOCK | one virtiofs mount ~/p/perfcache, host paths absent, SSH_AUTH_SOCK unset, ~/.ssh has only authorized_keys
+- PASS | VM services are not exposed | python3 http.server on 0.0.0.0:18080 in the VM, curl from the host | HTTP 200 inside; host to 127.0.0.1 and LAN <host LAN address> refused (curl 7), guest 192.168.5.3 timed out (curl 28)
 - BLOCKED | Capacity is never exceeded | not run | not implemented yet
 - BLOCKED | Hot keys survive a one-time scan | not run | not implemented yet
 - BLOCKED | Expired entry is not served | not run | not implemented yet
