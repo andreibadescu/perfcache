@@ -1,0 +1,42 @@
+#!/bin/sh
+# Manage the perfcache development VM from the macOS host. The host only drives
+# Colima. Builds, tests and tool installs happen inside the VM.
+set -eu
+profile=${PERFCACHE_VM:-perfcache}
+root=$(cd -P "$(dirname "$0")/.." && pwd)
+fail() { printf '%s\n' "$*" >&2; exit 2; }
+usage() {
+    echo 'Usage: scripts/dev-vm up | provision | run CMD [ARG...] | shell | status | stop' >&2
+    exit 2
+}
+command -v colima >/dev/null 2>&1 || fail 'Missing colima. Install Colima on the host first.'
+
+guest() { colima ssh --profile "$profile" -- "$@"; }
+running() { colima status --profile "$profile" >/dev/null 2>&1; }
+
+# Only the project folder is mounted. No network address, no port forwarding,
+# no SSH agent, and the host Docker context is left alone.
+start() {
+    colima start --profile "$profile" --activate=false \
+        --arch aarch64 --vm-type vz --runtime docker \
+        --cpus "${PERFCACHE_VM_CPUS:-6}" --memory "${PERFCACHE_VM_MEMORY:-12}" --disk 60 \
+        --mount "$root:w" --mount-type virtiofs \
+        --port-forwarder none
+}
+provision() {
+    guest sudo sh "$root/scripts/vm-provision" "$root" "$(guest id -un)"
+}
+in_project() {
+    running || fail "VM $profile is not running. Run scripts/dev-vm up."
+    guest sh -c '. /etc/profile.d/perfcache.sh && cd "$1" && shift && exec "$@"' sh "$root" "$@"
+}
+
+case "${1-}" in
+    up) running || start; provision ;;
+    provision) running || fail "VM $profile is not running. Run scripts/dev-vm up."; provision ;;
+    run) shift; [ "$#" -gt 0 ] || usage; in_project "$@" ;;
+    shell) in_project bash -l ;;
+    status) colima list ;;
+    stop) colima stop --profile "$profile" ;;
+    *) usage ;;
+esac

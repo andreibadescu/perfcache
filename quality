@@ -6,14 +6,19 @@ fail() { printf '%s\n' "$*" >&2; exit 2; }
 # Replace each body with a real, non-interactive command for this project.
 # Use native quiet flags. Keep test totals, skips, warnings and failure details.
 # Run tools directly. No output filters or pipelines that hide a failing exit.
+# One set of flags for every step, so cargo reuses its build cache between them.
+export RUSTFLAGS='-D warnings' RUSTDOCFLAGS='-D warnings' CARGO_TERM_COLOR=never
+
 strict_build() {
-    fail 'Strict compile, type or schema checks are unconfigured. Edit strict_build in quality.'
+    cargo build --locked --workspace --all-targets --all-features
+    cargo deny --offline --locked check --deny warnings licenses bans sources
 }
 strict_lint() {
-    fail 'Strict lint and formatting are unconfigured. Use check-only commands in strict_lint.'
+    cargo fmt --all --check
+    cargo clippy --locked --workspace --all-targets --all-features --quiet
 }
 project_tests() {
-    fail 'Tests are unconfigured. Edit project_tests in quality.'
+    cargo test --locked --workspace --all-features
 }
 
 (strict_lint)

@@ -24,3 +24,4 @@ talosconfig
 *.tfstate.*
 .terraform/
 /.artifacts/
+/target/

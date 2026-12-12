@@ -1,0 +1,65 @@
+#!/bin/sh
+# Provision the development VM. Runs inside the guest as root, from scripts/dev-vm.
+# Safe to rerun: tools are reinstalled only when their pinned version changes.
+set -eu
+root=$1
+user=$2
+lock=$root/scripts/tools.lock
+stamps=/var/lib/perfcache-tools
+fail() { printf '%s\n' "$*" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || fail 'Run as root inside the VM.'
+[ "$(uname -m)" = aarch64 ] || fail 'tools.lock pins linux/arm64 binaries only.'
+[ -f "$lock" ] || fail "Missing $lock"
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends build-essential pkg-config git ca-certificates curl >/dev/null
+
+install_tool() {
+    name=$1 version=$2 sum=$3 url=$4 member=$5
+    [ "$(cat "$stamps/$name" 2>/dev/null)" = "$version" ] && return 0
+    tmp=$(mktemp -d)
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/download" "$url"
+    printf '%s  %s\n' "$sum" "$tmp/download" | sha256sum -c --quiet - || fail "Checksum mismatch for $name"
+    if [ "$member" = - ]; then
+        bin=$tmp/download
+    else
+        mkdir "$tmp/x"
+        tar -xzf "$tmp/download" -C "$tmp/x" "$member"
+        bin=$tmp/x/$member
+    fi
+    install -m 0755 "$bin" "/usr/local/bin/$name"
+    rm -rf "$tmp"
+    printf '%s\n' "$version" > "$stamps/$name"
+}
+mkdir -p "$stamps"
+grep -Ev '^[[:space:]]*(#|$)' "$lock" | while read -r name version sum url member; do
+    install_tool "$name" "$version" "$sum" "$url" "$member"
+done
+
+# Rust lives outside the project mount. rust-toolchain.toml selects the toolchain.
+install -d -o "$user" -g "$user" /opt/rustup /opt/cargo
+if [ ! -x /opt/cargo/bin/rustup ]; then
+    su "$user" -c 'RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo /usr/local/bin/rustup-init -y -q --no-modify-path --default-toolchain none --profile minimal'
+fi
+
+# Login shells read profile.d. scripts/dev-vm run sources it explicitly, because
+# Colima reuses one SSH connection and would miss changes to /etc/environment.
+cat > /etc/profile.d/perfcache.sh <<'ENV'
+export PATH="/opt/cargo/bin:$PATH"
+export RUSTUP_HOME=/opt/rustup
+export CARGO_HOME=/opt/cargo
+export STARTER_WORKSPACE=1
+ENV
+printf '%s\n' 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"' > /etc/environment
+. /etc/profile.d/perfcache.sh
+
+for tool in jq trivy kind kubectl helm rtk tkr cargo-deny; do
+    printf '%s: ' "$tool"
+    case "$tool" in
+        kubectl) kubectl version --client 2>&1 | head -n 1 ;;
+        helm) helm version --short ;;
+        *) "$tool" --version 2>&1 | head -n 1 ;;
+    esac
+done
+docker version --format 'docker: {{.Server.Version}}'

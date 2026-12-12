@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/perfcache-core", "crates/perfcache"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

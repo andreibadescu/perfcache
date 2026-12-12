@@ -41,6 +41,37 @@ v1 is planned as four OpenSpec changes, built in this order:
 - A few milliseconds of staleness after a write is acceptable. TTLs cap the worst case.
 - Losing the cache loses no data. Applications can always reload from their source.
 
+## Development VM
+
+Everything runs in a dedicated Colima VM, `perfcache` (ARM64, 6 CPUs, 12 GiB,
+60 GiB disk). The host only drives Colima, and commits and signs. Colima must be
+installed on the host. The VM leaves the `default` profile and the host Docker
+context alone.
+
+| Command | Effect |
+| --- | --- |
+| `scripts/dev-vm up` | Create or start the VM, then provision it. Safe to rerun |
+| `scripts/dev-vm run ./check` | Run a command in the project folder inside the VM |
+| `scripts/dev-vm shell` | Open a login shell in the project folder |
+| `scripts/dev-vm stop` | Stop the VM |
+
+Provisioning installs the tools pinned with SHA-256 in `scripts/tools.lock`,
+plus Rust through rustup. `rust-toolchain.toml` selects the toolchain, which
+installs on first use. `/etc/profile.d/perfcache.sh` sets `STARTER_WORKSPACE=1`.
+
+Isolation, and how to check it:
+
+- Only this folder is mounted:
+  `scripts/dev-vm run findmnt -rn -o TARGET,FSTYPE -t virtiofs` prints one line.
+- No SSH agent and no host home: `scripts/dev-vm run sh -c 'echo ${SSH_AUTH_SOCK:-unset}; ls /Users/*'`.
+- No network address and no port forwarding. A server listening on all interfaces
+  in the VM is unreachable from the host on `127.0.0.1`, on the host's LAN address
+  and on the guest's address. Outbound access stays on for downloads.
+- `./check` on the host stops with `Missing STARTER_WORKSPACE=1`.
+
+Colima still forwards the VM's own Docker socket to
+`~/.colima/perfcache/docker.sock` on the host. Nothing on the host needs it.
+
 ## Develop
 
 When building, replace Discovery with the goal, exclusions and assumptions.
