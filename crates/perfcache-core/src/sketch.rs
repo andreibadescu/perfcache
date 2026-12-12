@@ -39,6 +39,7 @@ pub struct FrequencySketch {
     table: Box<[u64]>,
     table_mask: u64,
     doorkeeper: Doorkeeper,
+    capacity: usize,
     additions: u64,
     sample_size: u64,
 }
@@ -55,8 +56,24 @@ impl FrequencySketch {
             table: vec![0; words].into_boxed_slice(),
             table_mask: words as u64 - 1,
             doorkeeper: Doorkeeper::new(words * DOORKEEPER_BITS_PER_ENTRY),
+            capacity,
             additions: 0,
             sample_size: SAMPLE_FACTOR * capacity as u64,
+        }
+    }
+
+    /// Returns the number of entries the sketch is sized for, after clamping.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Grows the sketch to at least `entries`, rounded up to a power of two.
+    ///
+    /// Growing starts again from empty counters. Smaller values do nothing.
+    pub fn ensure_capacity(&mut self, entries: usize) {
+        if entries > self.capacity && self.capacity < MAX_CAPACITY {
+            *self = Self::new(clamp_capacity(entries).next_power_of_two());
         }
     }
 
@@ -347,6 +364,19 @@ mod tests {
         assert_eq!(sketch.sample_size, 10);
         incremented(&mut sketch, 5, 3);
         assert_eq!(sketch.frequency(5), 3);
+    }
+
+    #[test]
+    fn growing_resizes_and_starts_empty() {
+        let mut sketch = FrequencySketch::new(16);
+        incremented(&mut sketch, 3, 5);
+        sketch.ensure_capacity(16);
+        assert_eq!(sketch.frequency(3), 5);
+        sketch.ensure_capacity(17);
+        assert_eq!(sketch.capacity(), 32);
+        assert_eq!(sketch.table.len(), 32);
+        assert_eq!(sketch.sample_size, 320);
+        assert_eq!(sketch.frequency(3), 0);
     }
 
     #[test]
