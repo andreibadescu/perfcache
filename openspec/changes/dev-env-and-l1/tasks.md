@@ -17,7 +17,7 @@
 - [x] 3.1 Sharded store with byte weights, lossy read buffers and an injectable clock
 - [x] 3.2 TTL expiry
 - [x] 3.3 `get_or_load` with one load per key and error delivery to every waiter
-- [ ] 3.4 Stale-while-revalidate
+- [x] 3.4 Stale-while-revalidate
 - [ ] 3.5 Micro-benchmarks for hit latency against `moka`
 
 ## 4. Documentation
@@ -35,4 +35,4 @@
 - PASS | Expired entry is not served | scripts/dev-vm run cargo test -p perfcache --test expiry | ManualClock: 50 ms TTL entry served at 49 ms; at 60 ms get returns None, entry_count 0 and weighted size 0. Fails if the read does not remove the entry
 - PASS | Concurrent misses trigger one load | scripts/dev-vm run cargo test -p perfcache --test load concurrent_misses_trigger_one_load, repeated 30 times | 1,000 tasks on a 4-thread runtime, loader sleeps 20 ms: loader count 1, all 1,000 received its value, value cached. Without joining in-flight loads the test fails
 - PASS | Loader failure reaches every waiter | scripts/dev-vm run cargo test -p perfcache --test load loader_failure_reaches_every_waiter, repeated 30 times | 100 tasks wait on a loader held at a gate, then it fails: loader count 1, all 100 got "source down", entry_count 0; the next call ran the loader again (count 2) and cached its value
-- BLOCKED | Stale value is served during refresh | not run | not implemented yet
+- PASS | Stale value is served during refresh | scripts/dev-vm run cargo test -p perfcache --test refresh stale_value_is_served_during_refresh, repeated 20 times | ManualClock past refresh time; 100 tasks finished with "old" while the loader was still held at a gate; after release (plus 20 ms) the cache held "new" and the loader count was 1. Refreshing on every stale read gives 100 loads and fails

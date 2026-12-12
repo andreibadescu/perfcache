@@ -81,9 +81,10 @@ async fn loader_failure_reaches_every_waiter() {
     }
     assert_eq!(cache.entry_count(), 0, "nothing is cached");
 
+    let counter = loads.clone();
     let retry = cache
-        .get_or_load("k".to_owned(), |_| async {
-            loads.fetch_add(1, Ordering::SeqCst);
+        .get_or_load("k".to_owned(), |_| async move {
+            counter.fetch_add(1, Ordering::SeqCst);
             Ok::<_, std::io::Error>(Arc::from("recovered"))
         })
         .await;

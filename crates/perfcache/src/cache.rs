@@ -26,6 +26,7 @@ const SHARDS_PER_CPU: usize = 4;
 pub struct CacheBuilder<K, V, S = RandomState> {
     capacity: u64,
     time_to_live: Option<Duration>,
+    refresh_after: Option<Duration>,
     shards: Option<usize>,
     clock: Arc<dyn Clock>,
     hasher: S,
@@ -39,6 +40,7 @@ impl<K, V> CacheBuilder<K, V> {
         Self {
             capacity,
             time_to_live: None,
+            refresh_after: None,
             shards: None,
             clock: Arc::new(SystemClock::new()),
             hasher: RandomState::new(),
@@ -53,6 +55,18 @@ impl<K, V, S> CacheBuilder<K, V, S> {
     #[must_use]
     pub fn time_to_live(mut self, ttl: Duration) -> Self {
         self.time_to_live = Some(ttl);
+        self
+    }
+
+    /// Sets how long after a write an entry becomes stale. The default is never.
+    ///
+    /// [`Cache::get_or_load`] returns a stale value at once and refreshes it in the
+    /// background, once. Reads keep getting the stale value until the refresh
+    /// finishes or the entry expires. A refresh time at or after the time to live
+    /// has no effect.
+    #[must_use]
+    pub fn refresh_after(mut self, after: Duration) -> Self {
+        self.refresh_after = Some(after);
         self
     }
 
@@ -81,6 +95,7 @@ impl<K, V, S> CacheBuilder<K, V, S> {
         CacheBuilder {
             capacity: self.capacity,
             time_to_live: self.time_to_live,
+            refresh_after: self.refresh_after,
             shards: self.shards,
             clock: self.clock,
             hasher,
@@ -109,6 +124,7 @@ impl<K, V, S> CacheBuilder<K, V, S> {
                 clock: self.clock,
                 capacity: self.capacity,
                 time_to_live: self.time_to_live,
+                refresh_after: self.refresh_after,
                 next_load: AtomicU64::new(0),
                 overhead: entry_overhead::<K, V>(),
             }),
@@ -140,6 +156,7 @@ struct Inner<K, V, S> {
     clock: Arc<dyn Clock>,
     capacity: u64,
     time_to_live: Option<Duration>,
+    refresh_after: Option<Duration>,
     next_load: AtomicU64,
     overhead: u64,
 }
@@ -194,14 +211,12 @@ where
     ///
     /// The entry expires after the cache's time to live, if one is set.
     pub fn insert(&self, key: K, value: V) -> bool {
-        let expires_at = self.deadline(self.inner.time_to_live);
-        self.insert_at(key, value, expires_at, NEVER)
+        self.insert_with_deadline(key, value, self.deadline(self.inner.time_to_live))
     }
 
     /// Stores a value that expires `ttl` after now, like [`Cache::insert`].
     pub fn insert_with_ttl(&self, key: K, value: V, ttl: Duration) -> bool {
-        let expires_at = self.deadline(Some(ttl));
-        self.insert_at(key, value, expires_at, NEVER)
+        self.insert_with_deadline(key, value, self.deadline(Some(ttl)))
     }
 
     /// Returns the key's value, loading and caching it on a miss.
@@ -211,31 +226,42 @@ where
     /// cached, so the next call runs the loader again. If the loading caller is
     /// cancelled, a waiting caller takes over the load.
     ///
+    /// A stale entry (see [`CacheBuilder::refresh_after`]) is returned at once, and
+    /// the first caller to see it starts one background refresh on the current Tokio
+    /// runtime. Outside a Tokio runtime stale values are served until they expire.
+    ///
     /// # Errors
     ///
     /// Returns the loader's error, shared with every caller that waited for it.
     pub async fn get_or_load<F, Fut, E>(&self, key: K, load: F) -> Result<V, LoadError>
     where
-        K: Clone,
-        F: FnOnce(K) -> Fut,
-        Fut: Future<Output = Result<V, E>>,
-        E: Into<Box<dyn Error + Send + Sync>>,
+        K: Clone + Send + Sync + 'static,
+        V: Send + Sync + 'static,
+        S: Send + Sync + 'static,
+        F: FnOnce(K) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<V, E>> + Send + 'static,
+        E: Into<Box<dyn Error + Send + Sync>> + 'static,
     {
         let hash = self.hash(&key);
         let mut load = Some(load);
         loop {
-            if let Some(value) = self.get_live(hash, &key) {
-                return Ok(value);
+            match self.lookup_live(hash, &key) {
+                Lookup::Fresh(value) => return Ok(value),
+                Lookup::Stale(value) => {
+                    if let Some(load) = load.take() {
+                        self.refresh_in_background(hash, &key, load);
+                    }
+                    return Ok(value);
+                }
+                Lookup::Expired | Lookup::Missing => {}
             }
             let id = self.inner.next_load.fetch_add(1, Ordering::Relaxed);
-            let claim = self.shard(hash).loads.claim(
-                hash,
-                &key,
-                id,
-                || self.get_live(hash, &key),
-                || key.clone(),
-            );
-            match claim {
+            let check = || self.get_live(hash, &key);
+            match self
+                .shard(hash)
+                .loads
+                .claim(hash, &key, id, check, || key.clone())
+            {
                 Err(value) => return Ok(value),
                 Ok(Claim::Wait(result)) => {
                     if let Some(outcome) = load::wait(result).await {
@@ -243,17 +269,12 @@ where
                     }
                 }
                 Ok(Claim::Lead { id, sender }) => {
-                    let leader = Leader::new(self, hash, id, sender);
+                    let leader = Leader::new(self.clone(), hash, id, sender);
                     // A caller leads at most once, because leading always returns.
                     let Some(load) = load.take() else {
                         unreachable!()
                     };
-                    let outcome = load(key.clone()).await.map_err(LoadError::new);
-                    if let Ok(value) = &outcome {
-                        self.insert(key, value.clone());
-                    }
-                    leader.finish(outcome.clone());
-                    return outcome;
+                    return leader.run(key, load).await;
                 }
             }
         }
@@ -285,21 +306,61 @@ where
             .saturating_add(self.inner.overhead)
     }
 
+    /// Starts one refresh of a stale key, unless a load for it is already running.
+    fn refresh_in_background<F, Fut, E>(&self, hash: u64, key: &K, load: F)
+    where
+        K: Clone + Send + Sync + 'static,
+        V: Send + Sync + 'static,
+        S: Send + Sync + 'static,
+        F: FnOnce(K) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<V, E>> + Send + 'static,
+        E: Into<Box<dyn Error + Send + Sync>> + 'static,
+    {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let id = self.inner.next_load.fetch_add(1, Ordering::Relaxed);
+        let Some(sender) = self.shard(hash).loads.start(hash, key, id) else {
+            return;
+        };
+        let leader = Leader::new(self.clone(), hash, id, sender);
+        let key = key.clone();
+        runtime.spawn(async move {
+            // A failed refresh keeps the stale value. The next stale read retries.
+            let _ = leader.run(key, load).await;
+        });
+    }
+
+    /// Looks the key up, removing it if expired.
+    fn lookup_live<Q>(&self, hash: u64, key: &Q) -> Lookup<V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        let now = self.now();
+        let found = self.shard(hash).lookup(hash, key, now);
+        if matches!(found, Lookup::Expired) {
+            self.remove_expired(hash, key, now);
+        }
+        found
+    }
+
     /// Returns the value if present and not expired, removing it if expired.
     fn get_live<Q>(&self, hash: u64, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
         Q: Eq + ?Sized,
     {
-        let now = self.now();
-        match self.shard(hash).lookup(hash, key, now) {
+        match self.lookup_live(hash, key) {
             Lookup::Fresh(value) | Lookup::Stale(value) => Some(value),
-            Lookup::Expired => {
-                self.remove_expired(hash, key, now);
-                None
-            }
-            Lookup::Missing => None,
+            Lookup::Expired | Lookup::Missing => None,
         }
+    }
+
+    /// Stores a value with the given expiry and the configured refresh time.
+    fn insert_with_deadline(&self, key: K, value: V, expires_at: Nanos) -> bool {
+        let refresh_at = self.deadline(self.inner.refresh_after).min(expires_at);
+        self.insert_at(key, value, expires_at, refresh_at)
     }
 
     fn remove_expired<Q>(&self, hash: u64, key: &Q, now: Nanos)
@@ -362,22 +423,22 @@ impl<K, V, S> Cache<K, V, S> {
     }
 }
 
-/// Owns a running load. Dropping it without [`Leader::finish`], for example when
+/// Owns a running load. Dropping it before the load finishes, for example when
 /// the loading task is cancelled or panics, releases the key so waiters retry.
-struct Leader<'a, K, V, S> {
-    cache: &'a Cache<K, V, S>,
+struct Leader<K, V, S> {
+    cache: Cache<K, V, S>,
     hash: u64,
     id: u64,
     sender: watch::Sender<Outcome<V>>,
 }
 
-impl<'a, K, V, S> Leader<'a, K, V, S> {
-    fn new(
-        cache: &'a Cache<K, V, S>,
-        hash: u64,
-        id: u64,
-        sender: watch::Sender<Outcome<V>>,
-    ) -> Self {
+impl<K, V, S> Leader<K, V, S>
+where
+    K: Hash + Eq + Weigh,
+    V: Clone + Weigh,
+    S: BuildHasher,
+{
+    fn new(cache: Cache<K, V, S>, hash: u64, id: u64, sender: watch::Sender<Outcome<V>>) -> Self {
         Self {
             cache,
             hash,
@@ -386,18 +447,29 @@ impl<'a, K, V, S> Leader<'a, K, V, S> {
         }
     }
 
-    /// Publishes the result. The value is already cached, so callers arriving after
-    /// the release find it there.
-    fn finish(self, outcome: Result<V, LoadError>) {
+    /// Runs the loader, caches a value, then releases the key and publishes the
+    /// result. Callers arriving after the release find the value in the cache.
+    async fn run<F, Fut, E>(self, key: K, load: F) -> Result<V, LoadError>
+    where
+        K: Clone,
+        F: FnOnce(K) -> Fut,
+        Fut: Future<Output = Result<V, E>>,
+        E: Into<Box<dyn Error + Send + Sync>>,
+    {
+        let outcome = load(key.clone()).await.map_err(LoadError::new);
+        if let Ok(value) = &outcome {
+            self.cache.insert(key, value.clone());
+        }
         self.cache
             .shard(self.hash)
             .loads
             .release(self.hash, self.id);
-        self.sender.send_replace(Some(outcome));
+        self.sender.send_replace(Some(outcome.clone()));
+        outcome
     }
 }
 
-impl<K, V, S> Drop for Leader<'_, K, V, S> {
+impl<K, V, S> Drop for Leader<K, V, S> {
     fn drop(&mut self) {
         self.cache
             .shard(self.hash)

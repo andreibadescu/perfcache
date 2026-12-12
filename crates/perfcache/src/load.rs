@@ -81,6 +81,17 @@ impl<K, V> Loads<K, V> {
         Ok(Claim::Lead { id, sender })
     }
 
+    /// Registers a new load with `id` unless one is already running.
+    pub(crate) fn start(&self, hash: u64, key: &K, id: u64) -> Option<watch::Sender<Outcome<V>>>
+    where
+        K: Eq + Clone,
+    {
+        match self.claim(hash, key, id, || None, || key.clone()) {
+            Ok(Claim::Lead { sender, .. }) => Some(sender),
+            Ok(Claim::Wait(_)) | Err(_) => None,
+        }
+    }
+
     /// Removes the load registered with `id`. Later callers start a new load.
     pub(crate) fn release(&self, hash: u64, id: u64) {
         let removed = self

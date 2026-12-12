@@ -63,7 +63,9 @@ crates. Later changes add `perfcache-server` and `perfcache-bench`.
   runs the loader and the others await the same result. Errors are delivered to
   every waiter and never cached. Each entry has a refresh time and an expiry time.
   Between them, the first reader starts one background refresh and every reader
-  gets the current value.
+  gets the current value. The refresh runs on a spawned Tokio task, so loaders must
+  be `Send + 'static`. If the loading caller is cancelled or panics, a guard
+  releases the key and a waiter takes over the load.
 - **Recovery.** L1 is never the source of truth. Losing it costs reloads from the
   application's data source, not data.
 
