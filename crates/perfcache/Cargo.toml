@@ -12,7 +12,12 @@ perfcache-core.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 
 [dev-dependencies]
+moka = { workspace = true, features = ["sync"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[[bench]]
+name = "hit_latency"
+harness = false
 
 [lints]
 workspace = true

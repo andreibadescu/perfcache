@@ -24,8 +24,19 @@ AGENT = "perfcache-dep-age/1 (local development check)"
 def published(name, version):
     url = f"https://crates.io/api/v1/crates/{name}/{version}"
     request = urllib.request.Request(url, headers={"User-Agent": AGENT})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)["version"]["created_at"]
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)["version"]["created_at"]
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
+
+
+def save(cache):
+    CACHE.parent.mkdir(exist_ok=True)
+    CACHE.write_text(json.dumps(cache, indent=1, sort_keys=True))
 
 
 def main():
@@ -44,12 +55,11 @@ def main():
         key = f"{name} {version}"
         if key not in cache:
             cache[key] = published(name, version)
+            save(cache)
             time.sleep(1)  # crates.io asks crawlers for at most one request per second
         age = now - datetime.datetime.fromisoformat(cache[key])
         if age < MIN_AGE and (name, version) not in allowed:
             young.append(f"{key} published {cache[key][:10]}, {age.days} days ago")
-    CACHE.parent.mkdir(exist_ok=True)
-    CACHE.write_text(json.dumps(cache, indent=1, sort_keys=True))
     if young:
         print("Packages younger than 7 days:", *young, sep="\n  ", file=sys.stderr)
         return 1

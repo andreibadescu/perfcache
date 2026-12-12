@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use perfcache_core::policy::NodeId;
 
 /// Records per buffer. A full buffer drops records until it is drained.
-pub(crate) const READ_BUFFER_SIZE: usize = 64;
+pub(crate) const READ_BUFFER_SIZE: usize = 256;
 
 /// Fixed slots filled by concurrent readers and emptied by the lock holder.
 ///

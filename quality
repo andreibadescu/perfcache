@@ -11,6 +11,8 @@ export RUSTFLAGS='-D warnings' RUSTDOCFLAGS='-D warnings' CARGO_TERM_COLOR=never
 
 strict_build() {
     cargo build --locked --workspace --all-targets --all-features
+    # cargo deny reads crates for every target. Fetch downloads only missing ones.
+    cargo fetch --locked --quiet
     cargo deny --offline --locked check --deny warnings licenses bans sources
 }
 strict_lint() {

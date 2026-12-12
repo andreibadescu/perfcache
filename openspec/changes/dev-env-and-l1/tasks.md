@@ -18,7 +18,7 @@
 - [x] 3.2 TTL expiry
 - [x] 3.3 `get_or_load` with one load per key and error delivery to every waiter
 - [x] 3.4 Stale-while-revalidate
-- [ ] 3.5 Micro-benchmarks for hit latency against `moka`
+- [x] 3.5 Micro-benchmarks for hit latency against `moka`
 
 ## 4. Documentation
 

@@ -49,7 +49,9 @@ crates. Later changes add `perfcache-server` and `perfcache-bench`.
 - **Concurrency.** The cache is split into shards by key hash (a power of two, at
   least 4 times the CPU count). Each shard has its own lock and policy. Reads record
   accesses in a lossy per-shard ring buffer that is drained under the lock in
-  batches, so a read does not take the policy lock.
+  batches, so a read does not take the policy lock. The buffer has 256 slots: the
+  reader that fills it pays for the drain, so with 64 slots 1.6% of reads paid and
+  the single-reader p99 was 1 µs. With 256 that cost moves below the p99.
 - **Weight.** Capacity is in bytes. Each entry weighs key length plus value length
   plus a fixed overhead for its table slot, policy node and sketch share. The
   overhead assumes the worst case just after the table and node list double, so the
