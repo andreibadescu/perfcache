@@ -24,9 +24,13 @@
 
 - [x] 4.1 Replace the README setup notes with tested VM instructions, the focused test command and an L1 usage example
 
+## Repairs
+
+- [x] R1 Re-verify the clean checkout at the final candidate, which adds the L1 code and its dependencies
+
 ## Evidence
 
-- PASS | Clean checkout passes checks in the development VM | git clone of 84b2c7a into /tmp/clean in the VM, then ./check | exit 0; fmt, clippy, build and cargo deny clean, no warnings, 4 test suites ok with 0 tests
+- PASS | Clean checkout passes checks in the development VM | git clone of f9b4ee6 into /tmp/clean-c12 in the VM, then ./check | exit 0; fmt, clippy, build, cargo fetch and cargo deny clean, no warnings, 10 test suites with 57 tests ok
 - PASS | Checks refuse to run on the host | ./check on the macOS host | exit 2 with "Missing STARTER_WORKSPACE=1", no cargo output
 - PASS | Only the project folder is visible in the VM | findmnt, find /Users -maxdepth 3, test -e for host .ssh, .docker, .colima, Library, SSH_AUTH_SOCK | one virtiofs mount ~/p/perfcache, host paths absent, SSH_AUTH_SOCK unset, ~/.ssh has only authorized_keys
 - PASS | VM services are not exposed | python3 http.server on 0.0.0.0:18080 in the VM, curl from the host | HTTP 200 inside; host to 127.0.0.1 and LAN <host LAN address> refused (curl 7), guest 192.168.5.3 timed out (curl 28)
@@ -36,3 +40,4 @@
 - PASS | Concurrent misses trigger one load | scripts/dev-vm run cargo test -p perfcache --test load concurrent_misses_trigger_one_load, repeated 30 times | 1,000 tasks on a 4-thread runtime, loader sleeps 20 ms: loader count 1, all 1,000 received its value, value cached. Without joining in-flight loads the test fails
 - PASS | Loader failure reaches every waiter | scripts/dev-vm run cargo test -p perfcache --test load loader_failure_reaches_every_waiter, repeated 30 times | 100 tasks wait on a loader held at a gate, then it fails: loader count 1, all 100 got "source down", entry_count 0; the next call ran the loader again (count 2) and cached its value
 - PASS | Stale value is served during refresh | scripts/dev-vm run cargo test -p perfcache --test refresh stale_value_is_served_during_refresh, repeated 20 times | ManualClock past refresh time; 100 tasks finished with "old" while the loader was still held at a gate; after release (plus 20 ms) the cache held "new" and the loader count was 1. Refreshing on every stale read gives 100 loads and fails
+- PASS | R1 | self-review found the clean-checkout row recorded 84b2c7a, before any L1 code or dependency; recloned f9b4ee6 in the VM and ran ./check | exit 0 from an empty target directory, crates fetched on first build; row above updated
