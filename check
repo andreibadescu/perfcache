@@ -1,0 +1,150 @@
+#!/bin/sh
+set -eu
+usage() {
+    echo 'Usage: ./check [fast | style | security | image IMAGE.tar | sbom INVENTORY.cdx.json]' >&2
+    exit 2
+}
+fail() { printf '%s\n' "$*" >&2; exit 2; }
+
+# Choose workspace (inside a provisioned guest), image@sha256:... or native.
+# Use native only for a README-declared host exception such as the Unity Editor.
+runner=workspace
+
+# Archive what Git would publish: tracked and unignored files, never ignored local inputs.
+archive_sources() {
+    tarball=$1
+    shift
+    git ls-files -z --cached --others --exclude-standard -- . ':(exclude).artifacts' "$@" > "$tarball.files"
+    COPYFILE_DISABLE=1 tar -cf "$tarball" --no-recursion --null -T "$tarball.files" ||
+        fail 'Could not copy sources. Check missing tracked files and stage intended deletions.'
+}
+
+quality() (
+    case "$runner" in
+        workspace|native) exec sh ./quality "$1" ;;
+    esac
+    printf '%s\n' "$runner" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$' ||
+        fail 'Pin the development image by SHA-256 digest.'
+    require docker tar
+    docker image inspect "$runner" >/dev/null || fail 'Check the Docker daemon and preload the pinned development image.'
+    # Stream a disposable copy. No host paths, inherited credentials or Docker socket.
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    archive_sources "$tmp/src" ':(exclude,glob)**/.local/**' ':(exclude)PREFERENCES.md' \
+        ':(exclude,glob)**/.env*' ':(exclude,glob)**/.env*/**' \
+        ':(exclude,glob)**/kubeconfig' ':(exclude,glob)**/talosconfig' ':(exclude,glob)**/*.key' \
+        ':(exclude,glob)**/*.tfvars' ':(exclude,glob)**/*.tfvars.json' ':(exclude,glob)**/*.tfstate*' \
+        ':(exclude,glob)**/*.pem'
+    docker run --rm -i --pull=never --network none --read-only --user 65534:65534 \
+        --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --cpus 2 --memory 2g \
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 -e HOME=/tmp \
+        --entrypoint /bin/sh "$runner" -ec \
+        'mkdir /tmp/src; cd /tmp/src; tar -xf -; exec sh ./quality "$1"' sh "$1" < "$tmp/src"
+)
+
+mode=${1-fast}
+case "$mode:$#" in
+    fast:0|fast:1|style:1|security:1) ;;
+    image:2|sbom:2)
+        case "$2" in /*) file=$2 ;; *) file=$PWD/$2 ;; esac
+        [ -f "$file" ] && [ -s "$file" ] || fail "Missing or empty input: $file" ;;
+    *) usage ;;
+esac
+cd -P "$(dirname "$0")"
+
+# Set the marker in guest provisioning only. It prevents mistakes, not spoofing.
+if [ "$runner" = workspace ] && [ "${STARTER_WORKSPACE:-}" != 1 ]; then
+    fail 'Run inside the configured dev container or VM. Missing STARTER_WORKSPACE=1.'
+fi
+
+# Check only tools used by the requested mode, before starting project work.
+require() {
+    for tool do command -v "$tool" >/dev/null 2>&1 || fail "Missing $tool. Install it in the development container or VM, never on the host."; done
+}
+case "$mode" in security|image|sbom) require trivy ;; esac
+if [ "$mode" = image ]; then
+    require jq
+    command -v sha256sum >/dev/null 2>&1 || require shasum
+    [ ! -L .artifacts ] || fail 'Refusing a linked output directory.'
+fi
+
+scan() {
+    target=$1
+    shift
+    trivy "$target" --disable-telemetry --offline-scan --skip-version-check "$@"
+}
+gate() {
+    kind=$1
+    shift
+    scan "$kind" --exit-code 1 --severity HIGH,CRITICAL "$@"
+}
+
+# A historical inventory can be reassessed independently of the current checkout.
+if [ "$mode" = sbom ]; then
+    gate sbom --scanners vuln "$file"
+    exit 0
+fi
+
+require git
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+[ "$(git rev-parse --show-toplevel)" = "$PWD" ] || fail 'Run from a project with its own Git repository.'
+[ -f quality ] && [ ! -L quality ] && grep -Eq '^[[:space:]]*[^#[:space:]]' quality ||
+    fail 'Expected project commands in a regular quality file.'
+[ -f .gitignore ] && [ ! -L .gitignore ] || fail 'Missing project .gitignore.'
+ignored=$(git ls-files --cached --ignored --exclude-per-directory=.gitignore)
+[ -z "$ignored" ] || fail "Tracked files match project ignore rules. Review before continuing:
+$ignored"
+git diff --check
+git diff --cached --check
+if [ "$mode" != style ] && { [ -d openspec/changes ] || [ -d openspec/specs ]; }; then
+    if command -v openspec >/dev/null 2>&1; then
+        OPENSPEC_TELEMETRY=0 openspec validate --all --strict
+    else
+        echo 'OpenSpec CLI unavailable. Review the Markdown manually and report this gap.' >&2
+    fi
+fi
+quality "$mode"
+case "$mode" in style|fast) exit 0 ;; esac
+
+# Trivy ignores .gitignore, so scan a copy of what Git would publish. Ignored private
+# inputs such as .local/ and .env stay out. Lock files are tracked, so vulnerability
+# scans still see dependencies without node_modules or virtual environments.
+src=$(mktemp -d)
+trap 'rm -rf "$src"' EXIT
+trap 'exit 1' HUP INT TERM
+archive_sources "$src/sources.tar"
+mkdir "$src/tree"
+tar -xf "$src/sources.tar" -C "$src/tree"
+# Check secrets at every severity. Apply the severity threshold only to the other findings.
+scan fs --scanners secret --exit-code 1 "$src/tree"
+gate fs --scanners vuln,misconfig "$src/tree"
+[ "$mode" = image ] || exit 0
+
+# Bind the inventory to the exact archive used for the scans, never a moving tag.
+digest() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sum=$(sha256sum < "$file") || return 1
+    else
+        sum=$(shasum -a 256 < "$file") || return 1
+    fi
+    printf '%s\n' "${sum%% *}"
+}
+hash=$(digest) || fail 'Cannot hash archive. Install sha256sum or shasum and check file access.'
+scan image --input "$file" --scanners secret --image-config-scanners secret --exit-code 1
+gate image --input "$file" --scanners vuln --image-config-scanners misconfig
+umask 077
+[ ! -L .artifacts ] || fail 'Refusing a linked output directory.'
+mkdir -p .artifacts
+out=.artifacts/$hash.cdx.json
+tmp=$(mktemp .artifacts/sbom.XXXXXXXX)
+trap 'rm -rf "$src"; rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+scan image --input "$file" --format cyclonedx --output "$tmp"
+jq -es 'length == 1 and (.[0] | .bomFormat == "CycloneDX" and
+    (.specVersion | type == "string" and length > 0) and (.version | type == "number" and . >= 1))' \
+    "$tmp" >/dev/null || fail 'Expected one CycloneDX JSON inventory.'
+[ "$(digest)" = "$hash" ] || fail 'Image changed during the scan. Rerun on a stable archive.'
+[ ! -d "$out" ] || fail 'Expected an SBOM file, found a directory.'
+mv -f "$tmp" "$out"
+printf 'Image archive SHA-256 %s\nCycloneDX SBOM %s\n' "$hash" "$out"
