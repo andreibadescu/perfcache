@@ -85,11 +85,16 @@ command below runs inside the VM through `scripts/dev-vm run`.
 | All tests | `scripts/dev-vm run cargo test --locked --workspace` |
 | Focused tests, for example one-load-per-key | `scripts/dev-vm run cargo test --locked -p perfcache --test load` |
 | Policy property tests | `scripts/dev-vm run cargo test --locked -p perfcache-core --test policy_model` |
+| Protocol property tests and fuzz target | `scripts/dev-vm run cargo test --locked -p perfcache-core --test protocol` |
+| Server scenarios | `scripts/dev-vm run cargo test --locked -p perfcache-server` |
+| Coherence scenarios | `scripts/dev-vm run cargo test --locked -p perfcache --test coherence` |
 | Example below | `scripts/dev-vm run cargo run --locked -p perfcache --example l1` |
 | L1 hit latency against `moka` | `scripts/dev-vm run cargo bench --locked -p perfcache --bench hit_latency` |
 
-Layout: `crates/perfcache-core` holds the W-TinyLFU policy and frequency sketch,
-`crates/perfcache` the L1 cache. Plans and evidence live in `openspec/changes/`.
+Layout: `crates/perfcache-core` holds the W-TinyLFU policy, frequency sketch,
+slot hashing and wire protocol, `crates/perfcache` the L1 cache and two-tier
+client, `crates/perfcache-server` the L2 server. Plans and evidence live in
+`openspec/changes/`.
 
 Dependencies are locked in `Cargo.lock`. A new crate version must be at least
 7 days old: `scripts/dev-vm run scripts/dep-age` checks every locked crates.io
@@ -189,6 +194,125 @@ median includes contention: one reader measures 42 ns at p50. The p999 is the
 reader that drains a full read buffer into the eviction policy. These numbers
 compare two caches on one machine and are not absolute figures. Comparisons with
 Redis, Valkey and Dragonfly come in the `benchmarks` change.
+
+## Run the L2 server
+
+```sh
+scripts/dev-vm run cargo run --locked --release -p perfcache-server -- --memory-limit 512Mi
+```
+
+Every setting is a flag or an environment variable (`--help` lists them), and an
+invalid value exits with status 2 naming the setting:
+
+| Flag | Environment variable | Default |
+| --- | --- | --- |
+| `--listen` | `PERFCACHE_LISTEN` | `0.0.0.0:7470` |
+| `--http-listen` | `PERFCACHE_HTTP_LISTEN` | `0.0.0.0:7471` |
+| `--memory-limit` | `PERFCACHE_MEMORY_LIMIT` | `256Mi` |
+| `--max-value-size` | `PERFCACHE_MAX_VALUE_SIZE` | `1Mi` |
+| `--max-frame` | `PERFCACHE_MAX_FRAME` | `8Mi` |
+| `--drain-timeout` | `PERFCACHE_DRAIN_TIMEOUT` | `10s` |
+| `--invalidation-queue` | `PERFCACHE_INVALIDATION_QUEUE` | `10000` |
+| `--shards` | `PERFCACHE_SHARDS` | `64` |
+
+The HTTP port serves `/healthz`, `/readyz` (503 while draining) and `/metrics` in
+the Prometheus text format: requests by operation, hits, accounted memory against
+the limit, evictions, refused writes, invalidations, resets and bad frames.
+SIGTERM closes the listener, answers every request already sent and exits 0,
+waiting at most the drain timeout.
+
+The protocol is perfcache's own: little-endian, length-prefixed frames with a
+request id, so clients pipeline. It is not compatible with Redis clients.
+
+## Use the two-tier client
+
+`perfcache::Client` puts an L1 in front of the server. Writes go to L2, which
+pushes `(key, version)` to every other client, and each client drops older L1
+copies. Run the example against a server started as above:
+
+```rust
+//! Two clients share one L2 server: a write through one removes the other's stale copy.
+//!
+//! Needs a running `perfcache-server` at `PERFCACHE_SERVER` (default 127.0.0.1:7470).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use perfcache::{Client, ClientConfig};
+
+fn text(value: Option<Arc<[u8]>>) -> String {
+    value.map_or_else(
+        || "nothing".to_owned(),
+        |v| String::from_utf8_lossy(&v).into_owned(),
+    )
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let server = std::env::var("PERFCACHE_SERVER").unwrap_or_else(|_| "127.0.0.1:7470".to_owned());
+    let a = Client::start(ClientConfig::new(server.clone()));
+    let b = Client::start(ClientConfig::new(server));
+    for client in [&a, &b] {
+        if !client.wait_connected(Duration::from_secs(2)).await {
+            return Err("no perfcache-server reachable at PERFCACHE_SERVER".into());
+        }
+    }
+
+    a.set(b"greeting", &b"hello"[..], None).await?;
+    println!(
+        "B reads {} (from L2, now in B's L1)",
+        text(b.get(b"greeting").await?)
+    );
+    println!("B reads {} (from L1)", text(b.get(b"greeting").await?));
+    a.set(b"greeting", &b"bonjour"[..], None).await?;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    println!(
+        "B reads {} after A's write",
+        text(b.get(b"greeting").await?)
+    );
+
+    let load = |key: Arc<[u8]>| async move {
+        Ok::<_, std::io::Error>(
+            format!("profile of {}", String::from_utf8_lossy(&key)).into_bytes(),
+        )
+    };
+    let profile = b.get_or_load(b"user:7", load).await?;
+    println!(
+        "B loaded {}; A now reads {}",
+        text(Some(profile)),
+        text(a.get(b"user:7").await?)
+    );
+    println!("{:?}", b.metrics());
+    Ok(())
+}
+```
+
+```sh
+scripts/dev-vm run cargo run --locked -p perfcache --example two_tier
+```
+
+```text
+B reads hello (from L2, now in B's L1)
+B reads hello (from L1)
+B reads bonjour after A's write
+B loaded profile of user:7; A now reads profile of user:7
+```
+
+In the coherence test, a write through one client was visible to the other within
+0.4 ms at p99 over 500 writes on the development VM (the target is 5 ms).
+
+When something goes wrong:
+
+| Event | What the client does |
+| --- | --- |
+| A fetch races a newer write | Returns the fetched value to its caller but does not cache it |
+| The server drops this client's invalidations (slow reader) | Receives `RESET` and clears its whole L1 |
+| L2 is unreachable | Serves L1 until entries expire; `get_or_load` calls the loader and caches in L1 only; `get` and `set` return `ClientError::Unavailable` |
+| L2 comes back, or restarts empty | Reconnects with backoff from 50 ms to 2 s with jitter, clears its whole L1 and counts the reconnect |
+
+The worst-case staleness is the TTL, so choose `time_to_live` with that in mind.
+`Client::metrics` returns L1 and L2 hits and misses, loader calls, invalidations,
+resets, reconnects and whether a connection is open.
 
 ## Verify
 

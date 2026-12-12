@@ -1,13 +1,25 @@
-//! The README's L1 example must be `examples/l1.rs`, which `./check` compiles.
+//! The README's Rust examples must be the files in `examples/`, which `./check` compiles.
+
+fn rust_blocks(readme: &str) -> Vec<&str> {
+    readme
+        .split("```rust\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .collect()
+}
 
 #[test]
-fn readme_example_matches_the_example_program() {
-    let readme = include_str!("../../../README.md");
-    let example = include_str!("../examples/l1.rs");
-    let block = readme
-        .split("```rust\n")
-        .nth(1)
-        .and_then(|rest| rest.split("```").next())
-        .expect("README has a rust code block");
-    assert_eq!(block, example, "update the README to match examples/l1.rs");
+fn readme_examples_match_the_example_programs() {
+    let blocks = rust_blocks(include_str!("../../../README.md"));
+    assert_eq!(blocks.len(), 2, "README has the L1 and two-tier examples");
+    assert_eq!(
+        blocks[0],
+        include_str!("../examples/l1.rs"),
+        "update the README to match examples/l1.rs"
+    );
+    assert_eq!(
+        blocks[1],
+        include_str!("../examples/two_tier.rs"),
+        "update the README to match examples/two_tier.rs"
+    );
 }

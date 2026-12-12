@@ -22,7 +22,7 @@
 
 ## 4. Documentation
 
-- [ ] 4.1 Document running the server, the client example and the outage behavior in the README
+- [x] 4.1 Document running the server, the client example and the outage behavior in the README
 
 ## Evidence
 
