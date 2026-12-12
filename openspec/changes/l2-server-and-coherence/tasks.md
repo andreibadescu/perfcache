@@ -6,11 +6,11 @@
 
 ## 2. L2 server
 
-- [ ] 2.1 Add `perfcache-server` with listener, handshake and version checks, frame limits
-- [ ] 2.2 GET, SET, DEL and PING with versions, TTLs and pipelining
-- [ ] 2.3 Memory accounting and eviction under the memory limit
-- [ ] 2.4 Configuration validation, `/healthz`, `/readyz` and `/metrics`
-- [ ] 2.5 Graceful shutdown on SIGTERM
+- [x] 2.1 Add `perfcache-server` with listener, handshake and version checks, frame limits
+- [x] 2.2 GET, SET, DEL and PING with versions, TTLs and pipelining
+- [x] 2.3 Memory accounting and eviction under the memory limit
+- [x] 2.4 Configuration validation, `/healthz`, `/readyz` and `/metrics`
+- [x] 2.5 Graceful shutdown on SIGTERM
 
 ## 3. Client and coherence
 
@@ -26,13 +26,13 @@
 
 ## Evidence
 
-- BLOCKED | Stored value round-trips | not run | not implemented yet
-- BLOCKED | Incompatible client version is refused | not run | not implemented yet
-- BLOCKED | Pipelined requests are all answered | not run | not implemented yet
-- BLOCKED | Malformed frame closes only that connection | not run | not implemented yet
-- BLOCKED | Oversized value is rejected | not run | not implemented yet
-- BLOCKED | Memory limit triggers eviction | not run | not implemented yet
-- BLOCKED | SIGTERM drains in-flight requests | not run | not implemented yet
+- PASS | Stored value round-trips | scripts/dev-vm run cargo test -p perfcache-server --test server stored_value_round_trips | SET of 8 binary bytes with a 60 s TTL, then GET: same bytes, same version as the SET reply, remaining TTL between 59 and 60 s; missing key gives NotFound with version 0
+- PASS | Incompatible client version is refused | cargo test -p perfcache-server --test server incompatible_client_version_is_refused | HELLO version 99 gets ERROR UNSUPPORTED_VERSION "unsupported protocol version 99; supported versions: 1", then EOF
+- PASS | Pipelined requests are all answered | cargo test -p perfcache-server --test server pipelined_requests_are_all_answered | 10,000 mixed GET, SET and DEL frames written in one buffer: exactly one reply per id, statuses and values match a model, and a following PING gets the next reply
+- PASS | Malformed frame closes only that connection | cargo test -p perfcache-server --test server malformed_frame_closes_only_that_connection (server binary) | opcode 0x7e and a 64 MiB length each got ERROR BAD_REQUEST then EOF; stderr logged "closing after bad frame: unknown opcode 0x7e" and "frame length 67108864 exceeds the limit"; another connection then wrote and read normally
+- PASS | Oversized value is rejected | cargo test -p perfcache-server --test server oversized_value_is_rejected | 65,537-byte value with a 64 KiB limit: ERROR VALUE_TOO_LARGE naming the size, PING on the same connection still answered, perfcache_value_too_large_total 1
+- PASS | Memory limit triggers eviction | cargo test -p perfcache-server --test server memory_limit_triggers_eviction | 4 clients wrote 5,244,056 bytes into a 1 MiB limit; every SET replied Ok, sampled accounted size never above 1048576 (final 1,033,681), perfcache_evictions_total 139 and 4,257 writes refused by admission
+- PASS | SIGTERM drains in-flight requests | cargo test -p perfcache-server --test process sigterm_drains_in_flight_requests, repeated 10 times | 5,000 pipelined requests then SIGTERM: all 5,000 answered, idle connection closed, new connections refused, exit 0 after 23 ms with a 5 s timeout. Without reading the socket buffer on drain the test fails. A stalled client makes /readyz return 503 and the process exit 0 at the 2 s timeout
 - BLOCKED | Write on one instance invalidates the others | not run | not implemented yet
 - BLOCKED | Invalidation racing a fetch does not cache stale data | not run | not implemented yet
 - BLOCKED | Slow subscriber gets a full reset | not run | not implemented yet

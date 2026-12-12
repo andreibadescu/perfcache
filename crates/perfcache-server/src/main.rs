@@ -1,0 +1,68 @@
+//! `perfcache-server`: run the L2 server until SIGTERM or SIGINT.
+
+use std::process::ExitCode;
+
+use perfcache_server::log::log;
+use perfcache_server::{Config, Server};
+use tokio::signal::unix::{SignalKind, signal};
+
+fn main() -> ExitCode {
+    let config =
+        match Config::from_sources(std::env::args().skip(1), |name| std::env::var(name).ok()) {
+            Ok(Some(config)) => config,
+            Ok(None) => {
+                print!("{}", Config::usage());
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                log("error", &e.to_string());
+                return ExitCode::from(2);
+            }
+        };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            log("error", &format!("cannot start the runtime: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(run(config))
+}
+
+async fn run(config: Config) -> ExitCode {
+    let (mut terminate, mut interrupt) = match (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) {
+        (Ok(t), Ok(i)) => (t, i),
+        _ => {
+            log("error", "cannot install signal handlers");
+            return ExitCode::FAILURE;
+        }
+    };
+    let server = match Server::start(config).await {
+        Ok(server) => server,
+        Err(e) => {
+            log("error", &format!("cannot listen: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    tokio::select! {
+        _ = terminate.recv() => log("info", "SIGTERM received"),
+        _ = interrupt.recv() => log("info", "SIGINT received"),
+    }
+    server.shutdown();
+    let drained = server.wait().await;
+    log(
+        "info",
+        if drained {
+            "all connections drained, exiting"
+        } else {
+            "exiting after the drain timeout"
+        },
+    );
+    ExitCode::SUCCESS
+}

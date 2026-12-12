@@ -1,0 +1,15 @@
+[package]
+name = "perfcache-server"
+description = "The perfcache L2 server: versioned entries, pushed invalidations and a memory limit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hashbrown.workspace = true
+perfcache-core.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[lints]
+workspace = true

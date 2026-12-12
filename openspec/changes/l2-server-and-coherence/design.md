@@ -34,10 +34,23 @@ server push invalidations on the same connection.
 - The store is split into lock-sharded maps by slot. Each shard uses the W-TinyLFU
   policy from `perfcache-core` and evicts to stay under its share of the memory
   limit.
-- Each write takes the next value of a global `u64` version counter. The version
-  is stored with the entry and returned in replies.
+- Each write takes the next value of a global `u64` version counter under the
+  shard lock, so versions follow the write order per key. The version is stored
+  with the entry and returned in replies.
+- Writes go through W-TinyLFU admission like reads. When the store is full, a new
+  key that is rarer than the main area's victim is refused: the `SET` still
+  succeeds with a version, any older value is removed and
+  `perfcache_admission_rejections_total` counts it. `GET` misses count towards a
+  key's frequency, so keys that clients keep asking for are admitted.
+- Expired entries are removed when read and by a background sweep that visits
+  one shard every 50 ms.
+- On SIGTERM the listener closes, each connection answers every complete request
+  already read or waiting in its socket buffer, then closes. `/readyz` returns 503
+  while draining. After the drain timeout the remaining connections are closed and
+  the process still exits 0.
 - Health and metrics are served over HTTP on a separate port: `/healthz`,
-  `/readyz`, `/metrics`.
+  `/readyz`, `/metrics`, by a minimal built-in HTTP/1.1 responder rather than a
+  web framework, to keep the dependency tree small.
 - Configuration comes from flags and environment variables and is validated at
   start. An invalid value exits non-zero with the setting's name.
 - SIGTERM stops the listener, waits for in-flight requests up to the drain timeout
