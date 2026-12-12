@@ -1,0 +1,327 @@
+//! Scenarios for coherence between client L1 caches through a real L2 server.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use perfcache::{Client, ClientConfig, ClientError};
+use perfcache_core::protocol::{DEFAULT_MAX_FRAME, Frame, Status, decode};
+use perfcache_server::{Config, Server};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+fn server_config(listen: SocketAddr) -> Config {
+    Config {
+        listen,
+        http_listen: "127.0.0.1:0".parse().unwrap(),
+        memory_limit: 256 << 20,
+        max_value_size: 64 * 1024,
+        shards: 16,
+        ..Config::default()
+    }
+}
+
+async fn server() -> Server {
+    Server::start(server_config("127.0.0.1:0".parse().unwrap()))
+        .await
+        .unwrap()
+}
+
+async fn client(addr: SocketAddr, ttl: Option<Duration>) -> Client {
+    let client = Client::start(ClientConfig {
+        time_to_live: ttl,
+        ..ClientConfig::new(addr.to_string())
+    });
+    assert!(
+        client.wait_connected(Duration::from_secs(5)).await,
+        "client connects"
+    );
+    client
+}
+
+async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A TCP proxy between one client and the server that can hold back GET replies
+/// or stop reading from the server.
+struct Proxy {
+    addr: SocketAddr,
+    delay_gets: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+}
+
+impl Proxy {
+    async fn start(upstream: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (delay_gets, paused) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (delay, pause) = (delay_gets.clone(), paused.clone());
+        tokio::spawn(async move {
+            while let Ok((downstream, _)) = listener.accept().await {
+                let upstream = TcpStream::connect(upstream).await.unwrap();
+                let (mut from_client, to_client) = downstream.into_split();
+                let (mut from_server, mut to_server) = upstream.into_split();
+                let (delay, pause) = (delay.clone(), pause.clone());
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut from_client, &mut to_server).await;
+                    let _ = to_server.shutdown().await;
+                });
+                tokio::spawn(async move {
+                    let to_client = Arc::new(Mutex::new(to_client));
+                    let mut buffer = Vec::new();
+                    loop {
+                        while pause.load(Ordering::Acquire) {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        let mut chunk = [0u8; 64 * 1024];
+                        match from_server.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                        }
+                        while let Ok(Some(decoded)) = decode(&buffer, DEFAULT_MAX_FRAME) {
+                            let bytes: Vec<u8> = buffer.drain(..decoded.len).collect();
+                            let held = delay.load(Ordering::Acquire)
+                                && matches!(&decoded.frame, Frame::Reply(r) if r.status == Status::Ok && !r.value.is_empty());
+                            let to_client = to_client.clone();
+                            if held {
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(200)).await;
+                                    let _ = to_client.lock().await.write_all(&bytes).await;
+                                });
+                            } else if to_client.lock().await.write_all(&bytes).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        Self {
+            addr,
+            delay_gets,
+            paused,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn write_on_one_instance_invalidates_the_others() {
+    let server = server().await;
+    let a = client(server.addr(), None).await;
+    let b = client(server.addr(), None).await;
+    a.set(b"profile", &b"0"[..], None).await.unwrap();
+    let mut latencies = Vec::new();
+    for round in 1..=500u32 {
+        let old = (round - 1).to_string();
+        // B holds the current value in L1.
+        assert_eq!(
+            b.get(b"profile").await.unwrap().as_deref(),
+            Some(old.as_bytes())
+        );
+        assert_eq!(b.cached(b"profile").as_deref(), Some(old.as_bytes()));
+        let new = round.to_string();
+        let start = Instant::now();
+        a.set(b"profile", new.as_bytes(), None).await.unwrap();
+        loop {
+            if b.get(b"profile").await.unwrap().as_deref() == Some(new.as_bytes()) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "B never saw round {round}"
+            );
+            tokio::task::yield_now().await;
+        }
+        latencies.push(start.elapsed());
+    }
+    latencies.sort();
+    let at = |q: f64| latencies[((latencies.len() - 1) as f64 * q) as usize];
+    println!(
+        "write to visibility on B over 500 writes: p50 {:?}, p99 {:?}, max {:?}; B received {} invalidations",
+        at(0.5),
+        at(0.99),
+        latencies[latencies.len() - 1],
+        b.metrics().invalidations
+    );
+    assert!(at(0.99) < Duration::from_millis(5), "p99 {:?}", at(0.99));
+    assert!(b.metrics().invalidations >= 500);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invalidation_racing_a_fetch_does_not_cache_stale_data() {
+    let server = server().await;
+    let proxy = Proxy::start(server.addr()).await;
+    let a = client(server.addr(), None).await;
+    let b = client(proxy.addr, None).await;
+    a.set(b"k", &b"old"[..], None).await.unwrap();
+
+    proxy.delay_gets.store(true, Ordering::Release);
+    let slow_read = {
+        let b = b.clone();
+        tokio::spawn(async move { b.get(b"k").await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    a.set(b"k", &b"new"[..], None).await.unwrap();
+    eventually("B receives the invalidation", || {
+        b.metrics().invalidations >= 1
+    })
+    .await;
+
+    let fetched = slow_read.await.unwrap().unwrap();
+    assert_eq!(
+        fetched.as_deref(),
+        Some(&b"old"[..]),
+        "the delayed reply carried the old value"
+    );
+    assert_eq!(
+        b.cached(b"k"),
+        None,
+        "B did not keep the older fetched value"
+    );
+    proxy.delay_gets.store(false, Ordering::Release);
+    assert_eq!(b.get(b"k").await.unwrap().as_deref(), Some(&b"new"[..]));
+    assert_eq!(b.cached(b"k").as_deref(), Some(&b"new"[..]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_subscriber_gets_a_full_reset() {
+    let server = Server::start(Config {
+        invalidation_queue: 100,
+        ..server_config("127.0.0.1:0".parse().unwrap())
+    })
+    .await
+    .unwrap();
+    let proxy = Proxy::start(server.addr()).await;
+    let a = client(server.addr(), None).await;
+    let b = client(proxy.addr, None).await;
+    b.set(b"held", &b"v"[..], None).await.unwrap();
+    assert!(b.cached(b"held").is_some());
+
+    proxy.paused.store(true, Ordering::Release);
+    // Large keys fill the socket buffers quickly, so the server's queue for B grows.
+    for i in 0..2_000u32 {
+        let mut key = vec![b'x'; 16 * 1024];
+        key[..4].copy_from_slice(&i.to_le_bytes());
+        a.set(&key, &b"v"[..], None).await.unwrap();
+    }
+    eventually("the server sends a reset", || {
+        server.state().metrics.resets_sent.load(Ordering::Relaxed) >= 1
+    })
+    .await;
+    let resets = server.state().metrics.resets_sent.load(Ordering::Relaxed);
+    assert_eq!(b.metrics().resets, 0);
+    assert!(b.cached(b"held").is_some(), "B has not read anything yet");
+
+    proxy.paused.store(false, Ordering::Release);
+    eventually("B reads the resets", || b.metrics().resets == resets).await;
+    assert_eq!(b.cached(b"held"), None, "B cleared its whole L1");
+    assert_eq!(b.l1_entry_count(), 0);
+    let metrics = b.metrics();
+    println!(
+        "{resets} resets for 2,000 writes with a queue limit of 100; B received {} invalidations",
+        metrics.invalidations
+    );
+    assert!(
+        metrics.invalidations < 2_000,
+        "the queue was dropped, not delivered"
+    );
+    // One reset per overflow: the server queues no new reset until the last one is written.
+    assert!(resets < 20, "{resets} resets");
+    assert_eq!(
+        server.state().metrics.resets_sent.load(Ordering::Relaxed),
+        resets,
+        "no reset after B caught up"
+    );
+    assert_eq!(
+        b.get(b"held").await.unwrap().as_deref(),
+        Some(&b"v"[..]),
+        "B reloads from L2"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn outage_serves_l1_calls_loaders_and_reconnect_clears_l1() {
+    let first = server().await;
+    let addr = first.addr();
+    let ttl = Duration::from_millis(1_500);
+    let b = client(addr, Some(ttl)).await;
+    b.set(b"cached", &b"v"[..], None).await.unwrap();
+    let written = Instant::now();
+
+    // L1 keeps serving during an L2 outage.
+    first.shutdown();
+    assert!(first.wait().await);
+    eventually("B notices the outage", || !b.metrics().connected).await;
+    while written.elapsed() < ttl - Duration::from_millis(300) {
+        assert_eq!(b.get(b"cached").await.unwrap().as_deref(), Some(&b"v"[..]));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(ttl.saturating_sub(written.elapsed()) + Duration::from_millis(50)).await;
+    assert_eq!(
+        b.get(b"cached").await,
+        Err(ClientError::Unavailable),
+        "after the TTL the value is gone"
+    );
+
+    // Misses go to the loader during an outage.
+    let loads = Arc::new(AtomicUsize::new(0));
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..50 {
+        let (b, loads) = (b.clone(), loads.clone());
+        tasks.spawn(async move {
+            b.get_or_load(b"fresh", move |_| async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok::<_, std::io::Error>(b"loaded".to_vec())
+            })
+            .await
+        });
+    }
+    let results = tasks.join_all().await;
+    assert_eq!(loads.load(Ordering::SeqCst), 1, "the loader runs once");
+    assert!(
+        results
+            .iter()
+            .all(|r| r.as_deref().ok() == Some(&b"loaded"[..])),
+        "no L2 error reaches the caller"
+    );
+    assert_eq!(b.cached(b"fresh").as_deref(), Some(&b"loaded"[..]));
+
+    // Reconnect clears L1.
+    let second = Server::start(server_config(addr)).await.unwrap();
+    let restarted = Instant::now();
+    eventually("B reconnects", || b.metrics().reconnects == 1).await;
+    let took = restarted.elapsed();
+    println!("reconnected {took:?} after the restart");
+    assert!(
+        took <= Duration::from_secs(2) + Duration::from_millis(500),
+        "reconnect took {took:?}"
+    );
+    assert_eq!(b.l1_entry_count(), 0, "L1 cleared on reconnect");
+    assert_eq!(
+        b.get(b"fresh").await.unwrap(),
+        None,
+        "the new server is empty"
+    );
+    assert!(
+        second
+            .state()
+            .metrics
+            .connections_total
+            .load(Ordering::Relaxed)
+            >= 1
+    );
+}

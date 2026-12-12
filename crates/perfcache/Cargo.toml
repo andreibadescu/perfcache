@@ -9,10 +9,11 @@ publish.workspace = true
 [dependencies]
 hashbrown.workspace = true
 perfcache-core.workspace = true
-tokio = { workspace = true, features = ["rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 moka = { workspace = true, features = ["sync"] }
+perfcache-server = { path = "../perfcache-server" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [[bench]]

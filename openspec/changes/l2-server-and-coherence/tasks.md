@@ -14,11 +14,11 @@
 
 ## 3. Client and coherence
 
-- [ ] 3.1 Connection with pipelining and request id matching
-- [ ] 3.2 Invalidation broadcast with flush batching and per-connection queue limit with `RESET`
-- [ ] 3.3 Version check for invalidations that race a fetch, and own-write handling
-- [ ] 3.4 Outage handling: serve L1, call loaders, reconnect with backoff, clear L1 on reconnect
-- [ ] 3.5 Client metrics
+- [x] 3.1 Connection with pipelining and request id matching
+- [x] 3.2 Invalidation broadcast with flush batching and per-connection queue limit with `RESET`
+- [x] 3.3 Version check for invalidations that race a fetch, and own-write handling
+- [x] 3.4 Outage handling: serve L1, call loaders, reconnect with backoff, clear L1 on reconnect
+- [x] 3.5 Client metrics
 
 ## 4. Documentation
 
@@ -33,9 +33,9 @@
 - PASS | Oversized value is rejected | cargo test -p perfcache-server --test server oversized_value_is_rejected | 65,537-byte value with a 64 KiB limit: ERROR VALUE_TOO_LARGE naming the size, PING on the same connection still answered, perfcache_value_too_large_total 1
 - PASS | Memory limit triggers eviction | cargo test -p perfcache-server --test server memory_limit_triggers_eviction | 4 clients wrote 5,244,056 bytes into a 1 MiB limit; every SET replied Ok, sampled accounted size never above 1048576 (final 1,033,681), perfcache_evictions_total 139 and 4,257 writes refused by admission
 - PASS | SIGTERM drains in-flight requests | cargo test -p perfcache-server --test process sigterm_drains_in_flight_requests, repeated 10 times | 5,000 pipelined requests then SIGTERM: all 5,000 answered, idle connection closed, new connections refused, exit 0 after 23 ms with a 5 s timeout. Without reading the socket buffer on drain the test fails. A stalled client makes /readyz return 503 and the process exit 0 at the 2 s timeout
-- BLOCKED | Write on one instance invalidates the others | not run | not implemented yet
-- BLOCKED | Invalidation racing a fetch does not cache stale data | not run | not implemented yet
-- BLOCKED | Slow subscriber gets a full reset | not run | not implemented yet
-- BLOCKED | L1 keeps serving during an L2 outage | not run | not implemented yet
-- BLOCKED | Misses go to the loader during an outage | not run | not implemented yet
-- BLOCKED | Reconnect clears L1 | not run | not implemented yet
+- PASS | Write on one instance invalidates the others | scripts/dev-vm run cargo test -p perfcache --test coherence write_on_one_instance_invalidates_the_others, 3 runs | 500 rounds: B holds the value in L1, A writes, B polls get until it sees the new value. Measured from before A's write: p50 166-178 us, p99 230-417 us, max 2.9 ms, all below 5 ms
+- PASS | Invalidation racing a fetch does not cache stale data | scripts/dev-vm run cargo test -p perfcache --test coherence invalidation_racing_a_fetch_does_not_cache_stale_data | a proxy held B's GET reply 200 ms while A's write and its invalidation passed; B returned the old fetched value to its caller, did not cache it, and its next read returned and cached A's value. Ignoring the invalidated version fails the test
+- PASS | Slow subscriber gets a full reset | scripts/dev-vm run cargo test -p perfcache --test coherence slow_subscriber_gets_a_full_reset | proxy stopped reading for B while A wrote 2,000 16 KiB keys with a queue limit of 100: the server dropped the queue and sent 2 resets (one per overflow, 262 invalidations delivered instead of 2,000); after resuming, B read both, cleared its whole L1 and reloaded from L2
+- PASS | L1 keeps serving during an L2 outage | scripts/dev-vm run cargo test -p perfcache --test coherence outage_serves_l1_calls_loaders_and_reconnect_clears_l1 | server stopped; B kept returning its cached value every 50 ms until 1.2 s of its 1.5 s TTL, and after the TTL get returned Unavailable
+- PASS | Misses go to the loader during an outage | scripts/dev-vm run cargo test -p perfcache --test coherence outage_serves_l1_calls_loaders_and_reconnect_clears_l1 | with L2 down, 50 concurrent get_or_load calls for a new key ran the loader once and all returned its value with no error; the value was cached in L1 only
+- PASS | Reconnect clears L1 | scripts/dev-vm run cargo test -p perfcache --test coherence outage_serves_l1_calls_loaders_and_reconnect_clears_l1, 3 runs | server restarted on the same port: B reconnected 0.7-1.2 s later (limit 2 s), metrics.reconnects 1, L1 entry count 0, and reads went to the new, empty server. Not clearing on reconnect fails the test

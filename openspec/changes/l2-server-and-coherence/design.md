@@ -78,6 +78,19 @@ counts but much harder to build. v1 uses sharded locks and measures. The
   with the returned version and ignores invalidations at or below that version.
 - **Slow subscribers.** Each connection's invalidation queue has a limit. Past it,
   the server drops the queue and sends `RESET`, and the client clears its whole L1.
+  Invalidations stay dropped until that `RESET` has been written, so a client that
+  stays stalled gets one reset per overflow rather than one per write.
+- **Versions in L1.** L1 entries keep the version they were fetched or written
+  with. An invalidation at version v removes copies older than v and, for a fetch
+  in flight, marks results older than v as stale; a result at v or later is the
+  value v announced and may be cached. Resets and reconnects bump a generation so
+  results from before them are never cached.
+- **Deletes.** The server does not echo a client's own invalidation, so a client
+  applies its own delete locally with the delete's version.
+- **`get_or_load`.** L1 miss, then L2 `GET`, then the application loader. A
+  loaded value is written to L2 and cached with the `SET` version. If L2 is
+  unreachable the value is cached in L1 only, with version 0, so any later
+  invalidation removes it and reconnecting clears it.
 
 ## Recovery when state is lost
 

@@ -589,6 +589,7 @@ async fn write_loop(
     let max_frame = state.config.max_frame as usize;
     let mut buffer = Vec::with_capacity(FLUSH_BYTES);
     let mut invalidations: Vec<(Vec<u8>, u64)> = Vec::new();
+    let mut reset_pending = false;
     let mut open = true;
     while open {
         tokio::select! {
@@ -597,7 +598,7 @@ async fn write_loop(
                 Some(bytes) => buffer.extend_from_slice(&bytes),
                 None => open = false,
             },
-            Some(push) = pushes.recv() => take_push(push, &subscriber, &mut invalidations, &mut buffer),
+            Some(push) = pushes.recv() => reset_pending |= take_push(push, &subscriber, &mut invalidations, &mut buffer),
         }
         while buffer.len() < FLUSH_BYTES {
             match replies.try_recv() {
@@ -610,7 +611,7 @@ async fn write_loop(
             }
         }
         while let Ok(push) = pushes.try_recv() {
-            take_push(push, &subscriber, &mut invalidations, &mut buffer);
+            reset_pending |= take_push(push, &subscriber, &mut invalidations, &mut buffer);
         }
         let sent = invalidations.len() as u64;
         encode_invalidations(&mut invalidations, &mut buffer, max_frame);
@@ -622,16 +623,23 @@ async fn write_loop(
             writer.write_all(&buffer).await?;
             buffer.clear();
         }
+        if reset_pending {
+            // Invalidations stay dropped until the reset has been written, so a
+            // client that is still stalled gets one reset, not one per overflow.
+            subscriber.overflowed.store(false, Ordering::Release);
+            reset_pending = false;
+        }
     }
     writer.shutdown().await
 }
 
+/// Takes one queued push. Returns `true` for a reset.
 fn take_push(
     push: Push,
     subscriber: &Subscriber,
     invalidations: &mut Vec<(Vec<u8>, u64)>,
     buffer: &mut Vec<u8>,
-) {
+) -> bool {
     match push {
         Push::Invalidate(key, version) => {
             subscriber.queued.fetch_sub(1, Ordering::AcqRel);
@@ -639,11 +647,12 @@ fn take_push(
             if !subscriber.overflowed.load(Ordering::Acquire) {
                 invalidations.push((key.to_vec(), version));
             }
+            false
         }
         Push::Reset => {
             invalidations.clear();
             let _ = protocol::encode(0, &Frame::Reset, buffer);
-            subscriber.overflowed.store(false, Ordering::Release);
+            true
         }
     }
 }

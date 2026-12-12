@@ -140,6 +140,15 @@ fn default_shards(capacity: u64) -> usize {
     by_cpu.min(by_size)
 }
 
+/// What a loader given to [`Cache::get_or_load_with`] wants done with its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loaded<V> {
+    /// Cache the value with the cache's time to live and refresh settings.
+    Insert(V),
+    /// Return the value without caching it.
+    Skip(V),
+}
+
 /// A bounded, concurrent in-process cache with W-TinyLFU eviction.
 ///
 /// Cloning is cheap and every clone shares the same entries. Capacity is in bytes:
@@ -242,6 +251,29 @@ where
         Fut: Future<Output = Result<V, E>> + Send + 'static,
         E: Into<Box<dyn Error + Send + Sync>> + 'static,
     {
+        let load = move |key| {
+            let loading = load(key);
+            async move { loading.await.map(Loaded::Insert) }
+        };
+        self.get_or_load_with(key, load).await
+    }
+
+    /// Like [`Cache::get_or_load`], but the loader decides whether its value is
+    /// cached. A loader that caches the value itself, for example under its own
+    /// lock, returns [`Loaded::Skip`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the loader's error, shared with every caller that waited for it.
+    pub async fn get_or_load_with<F, Fut, E>(&self, key: K, load: F) -> Result<V, LoadError>
+    where
+        K: Clone + Send + Sync + 'static,
+        V: Send + Sync + 'static,
+        S: Send + Sync + 'static,
+        F: FnOnce(K) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Loaded<V>, E>> + Send + 'static,
+        E: Into<Box<dyn Error + Send + Sync>> + 'static,
+    {
         let hash = self.hash(&key);
         let mut load = Some(load);
         loop {
@@ -280,6 +312,18 @@ where
         }
     }
 
+    /// Removes the key's entry if `remove` approves its value, and returns the value.
+    pub fn remove_if<Q>(&self, key: &Q, remove: impl FnOnce(&V) -> bool) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let hash = self.hash(key);
+        self.shard(hash)
+            .remove_if(hash, key, |entry| remove(&entry.value))
+            .map(|entry| entry.value)
+    }
+
     /// Removes the key's entry and returns its value.
     pub fn remove<Q>(&self, key: &Q) -> Option<V>
     where
@@ -313,7 +357,7 @@ where
         V: Send + Sync + 'static,
         S: Send + Sync + 'static,
         F: FnOnce(K) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<V, E>> + Send + 'static,
+        Fut: Future<Output = Result<Loaded<V>, E>> + Send + 'static,
         E: Into<Box<dyn Error + Send + Sync>> + 'static,
     {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -453,13 +497,17 @@ where
     where
         K: Clone,
         F: FnOnce(K) -> Fut,
-        Fut: Future<Output = Result<V, E>>,
+        Fut: Future<Output = Result<Loaded<V>, E>>,
         E: Into<Box<dyn Error + Send + Sync>>,
     {
-        let outcome = load(key.clone()).await.map_err(LoadError::new);
-        if let Ok(value) = &outcome {
-            self.cache.insert(key, value.clone());
-        }
+        let outcome = match load(key.clone()).await {
+            Ok(Loaded::Insert(value)) => {
+                self.cache.insert(key, value.clone());
+                Ok(value)
+            }
+            Ok(Loaded::Skip(value)) => Ok(value),
+            Err(error) => Err(LoadError::new(error)),
+        };
         self.cache
             .shard(self.hash)
             .loads

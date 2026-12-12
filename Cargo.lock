@@ -233,6 +233,7 @@ dependencies = [
  "hashbrown",
  "moka",
  "perfcache-core",
+ "perfcache-server",
  "tokio",
 ]
 
