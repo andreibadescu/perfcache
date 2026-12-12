@@ -9,7 +9,7 @@
 
 ## 2. Eviction policy
 
-- [ ] 2.1 Count-min sketch with doorkeeper and halving, with unit tests
+- [x] 2.1 Count-min sketch with doorkeeper and halving, with unit tests
 - [ ] 2.2 W-TinyLFU policy (window LRU, segmented main, admission), with property tests against a reference model
 
 ## 3. L1 cache

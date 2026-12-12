@@ -38,7 +38,9 @@ crates. Later changes add `perfcache-server` and `perfcache-bench`.
 
 - **Eviction: W-TinyLFU, implemented in `perfcache-core`.** A small window LRU
   (1% of capacity) feeds a segmented LRU main area. A count-min sketch with 4-bit
-  counters, a doorkeeper filter and periodic halving estimates frequency. A
+  counters, a doorkeeper filter and periodic halving estimates frequency. Per
+  expected entry, rounded up to a power of two, it uses 8 bytes of counters in four
+  rows and 4 bytes of doorkeeper bits, and it halves after 10 accesses per entry. A
   candidate leaving the window is admitted only if it is more frequent than the
   main area's victim. This keeps hot keys through scans, which plain LRU does not.
   Writing our own policy is the project's central engineering claim. `moka`, which
