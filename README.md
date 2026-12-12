@@ -74,19 +74,121 @@ Colima still forwards the VM's own Docker socket to
 
 ## Develop
 
-When building, replace Discovery with the goal, exclusions and assumptions.
-Replace these setup notes with tested instructions, a demo, formatting and a
-focused test command. Keep the stack small. Pin tools and lock dependencies.
+One-time setup on the macOS host: install Colima, then run `scripts/dev-vm up`.
+It creates and provisions the VM described above, and is safe to rerun. Every
+command below runs inside the VM through `scripts/dev-vm run`.
 
-1. Provision a reusable non-root dev container or VM with Git and the agent's
-   tools. Limit mounts, resources and network. Keep home, credentials and Docker
-   socket out. Use a disposable VM for untrusted or privileged work.
-2. The default `runner=workspace` in check requires `STARTER_WORKSPACE=1` from
-   guest provisioning only. For disposable offline checks, set runner to a
-   preloaded `name@sha256:digest` with sh, tar and dependencies. Document any
-   necessary `runner=native` exception.
-3. Configure quality for strict compilation, types or schemas, warning-free lint,
-   check-only formatting and behavior tests. Respect EditorConfig. Explain exceptions.
+| Task | Command |
+| --- | --- |
+| Formatting and lint | `scripts/dev-vm run ./check style` |
+| Format the code | `scripts/dev-vm run cargo fmt --all` |
+| All tests | `scripts/dev-vm run cargo test --locked --workspace` |
+| Focused tests, for example one-load-per-key | `scripts/dev-vm run cargo test --locked -p perfcache --test load` |
+| Policy property tests | `scripts/dev-vm run cargo test --locked -p perfcache-core --test policy_model` |
+| Example below | `scripts/dev-vm run cargo run --locked -p perfcache --example l1` |
+| L1 hit latency against `moka` | `scripts/dev-vm run cargo bench --locked -p perfcache --bench hit_latency` |
+
+Layout: `crates/perfcache-core` holds the W-TinyLFU policy and frequency sketch,
+`crates/perfcache` the L1 cache. Plans and evidence live in `openspec/changes/`.
+
+Dependencies are locked in `Cargo.lock`. A new crate version must be at least
+7 days old: `scripts/dev-vm run scripts/dep-age` checks every locked crates.io
+package and runs as part of `./check security`. Pin an older release with
+`cargo update -p NAME --precise VERSION`. Approved exceptions go in
+`scripts/dep-age.allow` as `name version`.
+
+## Use the L1 cache
+
+```rust
+//! L1 cache example: 1,000 concurrent misses share one load, then reads are hits.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use perfcache::Cache;
+
+#[tokio::main]
+async fn main() {
+    // At most 64 MiB of entries, refreshed in the background after 30 s, expired after 5 min.
+    let cache: Cache<String, Arc<str>> = Cache::builder(64 << 20)
+        .refresh_after(Duration::from_secs(30))
+        .time_to_live(Duration::from_secs(300))
+        .build();
+    let loads = Arc::new(AtomicUsize::new(0));
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..1_000 {
+        let (cache, loads) = (cache.clone(), loads.clone());
+        tasks.spawn(async move {
+            let load = move |key: String| async move {
+                loads.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(20)).await; // a slow database
+                Ok::<_, std::io::Error>(Arc::from(format!("profile of {key}")))
+            };
+            cache.get_or_load("user:42".to_owned(), load).await
+        });
+    }
+    let results = tasks.join_all().await;
+    let ok = results.iter().filter(|r| r.is_ok()).count();
+    println!(
+        "{ok} callers got a value from {} load",
+        loads.load(Ordering::Relaxed)
+    );
+
+    let start = Instant::now();
+    let value = cache.get("user:42");
+    println!("hit {value:?} in {:?}", start.elapsed());
+    println!(
+        "{} entry, {} of {} bytes used",
+        cache.entry_count(),
+        cache.weighted_size(),
+        cache.capacity()
+    );
+}
+```
+
+Expected output (the hit time varies):
+
+```text
+1000 callers got a value from 1 load
+hit Some("profile of user:42") in 2.125µs
+1 entry, 288 of 67108864 bytes used
+```
+
+- **Capacity is in bytes.** An entry weighs its key's and value's `Weigh` length
+  plus a fixed overhead for the cache's own bookkeeping (`Cache::entry_weight`).
+  Implement `Weigh` for your own types. The cache is split into shards, and one
+  entry may weigh at most a shard's share of the capacity.
+- **Eviction** keeps frequently read keys over keys read once (W-TinyLFU). A new
+  entry can be refused if it is rarer than the entry it would replace: `insert`
+  then returns `false`.
+- **`get_or_load`** runs one loader per key at a time. Every waiting caller gets
+  its value or its error, and errors are not cached. If the loading caller is
+  cancelled, a waiter takes over.
+- **Stale-while-revalidate:** after `refresh_after`, `get_or_load` returns the
+  current value at once and refreshes it once in the background on the current
+  Tokio runtime. Loaders must be `Send + 'static` for that reason.
+- **Expiry:** reads never return an entry past its time to live. Tests can pass a
+  `ManualClock` to the builder.
+
+### L1 hit latency
+
+`cargo bench -p perfcache --bench hit_latency` on the development VM (6 CPUs),
+8 reader threads, 100,000 resident keys, 100-byte values, Zipf s = 0.99, commit
+3ef7d5b, 2026-12-12. Each read is timed on its own, with a timer resolution of
+about 41 ns.
+
+| Cache | p50 | p99 | p999 | Throughput |
+| --- | --- | --- | --- | --- |
+| perfcache | 334 ns | 709 ns | 12.6 µs | 10.7 M reads/s |
+| moka 0.12 | 416 ns | 3.8 µs | 89.1 µs | 6.9 M reads/s |
+
+The 1 µs p99 target was met. Eight readers on six CPUs share hot values, so the
+median includes contention: one reader measures 42 ns at p50. The p999 is the
+reader that drains a full read buffer into the eviction policy. These numbers
+compare two caches on one machine and are not absolute figures. Comparisons with
+Redis, Valkey and Dragonfly come in the `benchmarks` change.
 
 ## Verify
 

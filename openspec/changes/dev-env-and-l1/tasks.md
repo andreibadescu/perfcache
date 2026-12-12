@@ -22,7 +22,7 @@
 
 ## 4. Documentation
 
-- [ ] 4.1 Replace the README setup notes with tested VM instructions, the focused test command and an L1 usage example
+- [x] 4.1 Replace the README setup notes with tested VM instructions, the focused test command and an L1 usage example
 
 ## Evidence
 
