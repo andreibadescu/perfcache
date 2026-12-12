@@ -16,7 +16,7 @@
 
 - [x] 3.1 Sharded store with byte weights, lossy read buffers and an injectable clock
 - [x] 3.2 TTL expiry
-- [ ] 3.3 `get_or_load` with one load per key and error delivery to every waiter
+- [x] 3.3 `get_or_load` with one load per key and error delivery to every waiter
 - [ ] 3.4 Stale-while-revalidate
 - [ ] 3.5 Micro-benchmarks for hit latency against `moka`
 
@@ -33,6 +33,6 @@
 - PASS | Capacity is never exceeded | scripts/dev-vm run cargo test -p perfcache --test eviction capacity_is_never_exceeded (debug and --release) | 16 writers wrote 10 x 1 MiB with varying value sizes while 4 readers and a sampler ran; every sample <= 1048576, final 1044988; all 2607 present keys held their last written value and matched entry_count
 - PASS | Hot keys survive a one-time scan | scripts/dev-vm run cargo test -p perfcache --test eviction hot_keys_survive_a_one_time_scan | capacity of 2,000 entries, 8 shards; 1,000 hot keys read 100 times then 1,000,000 cold keys read once; 984 of 1000 hot keys kept. Fails with 0 kept if reads never reach the policy
 - PASS | Expired entry is not served | scripts/dev-vm run cargo test -p perfcache --test expiry | ManualClock: 50 ms TTL entry served at 49 ms; at 60 ms get returns None, entry_count 0 and weighted size 0. Fails if the read does not remove the entry
-- BLOCKED | Concurrent misses trigger one load | not run | not implemented yet
-- BLOCKED | Loader failure reaches every waiter | not run | not implemented yet
+- PASS | Concurrent misses trigger one load | scripts/dev-vm run cargo test -p perfcache --test load concurrent_misses_trigger_one_load, repeated 30 times | 1,000 tasks on a 4-thread runtime, loader sleeps 20 ms: loader count 1, all 1,000 received its value, value cached. Without joining in-flight loads the test fails
+- PASS | Loader failure reaches every waiter | scripts/dev-vm run cargo test -p perfcache --test load loader_failure_reaches_every_waiter, repeated 30 times | 100 tasks wait on a loader held at a gate, then it fails: loader count 1, all 100 got "source down", entry_count 0; the next call ran the loader again (count 2) and cached its value
 - BLOCKED | Stale value is served during refresh | not run | not implemented yet

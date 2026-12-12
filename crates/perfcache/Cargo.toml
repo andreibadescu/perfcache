@@ -9,6 +9,10 @@ publish.workspace = true
 [dependencies]
 hashbrown.workspace = true
 perfcache-core.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

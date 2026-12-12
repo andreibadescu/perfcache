@@ -1,14 +1,20 @@
 //! The L1 cache handle and its builder.
 
 use std::borrow::Borrow;
+use std::error::Error;
 use std::fmt;
 use std::hash::{BuildHasher, Hash, RandomState};
 use std::marker::PhantomData;
 use std::num::NonZero;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use tokio::sync::watch;
+
 use crate::clock::{Clock, SystemClock, nanos};
+use crate::error::LoadError;
+use crate::load::{self, Claim, Outcome};
 use crate::shard::{Lookup, NEVER, Nanos, Shard, entry_overhead};
 use crate::weigh::Weigh;
 
@@ -103,6 +109,7 @@ impl<K, V, S> CacheBuilder<K, V, S> {
                 clock: self.clock,
                 capacity: self.capacity,
                 time_to_live: self.time_to_live,
+                next_load: AtomicU64::new(0),
                 overhead: entry_overhead::<K, V>(),
             }),
         }
@@ -133,6 +140,7 @@ struct Inner<K, V, S> {
     clock: Arc<dyn Clock>,
     capacity: u64,
     time_to_live: Option<Duration>,
+    next_load: AtomicU64,
     overhead: u64,
 }
 
@@ -175,15 +183,7 @@ where
         Q: Hash + Eq + ?Sized,
     {
         let hash = self.hash(key);
-        let now = self.now();
-        match self.shard(hash).lookup(hash, key, now) {
-            Lookup::Fresh(value) | Lookup::Stale(value) => Some(value),
-            Lookup::Expired => {
-                self.remove_expired(hash, key, now);
-                None
-            }
-            Lookup::Missing => None,
-        }
+        self.get_live(hash, key)
     }
 
     /// Stores a value, replacing any previous value for the key.
@@ -202,6 +202,61 @@ where
     pub fn insert_with_ttl(&self, key: K, value: V, ttl: Duration) -> bool {
         let expires_at = self.deadline(Some(ttl));
         self.insert_at(key, value, expires_at, NEVER)
+    }
+
+    /// Returns the key's value, loading and caching it on a miss.
+    ///
+    /// At most one loader runs per key at a time. Callers that miss while a load is
+    /// running wait for it and receive its value or its error. A failed load is not
+    /// cached, so the next call runs the loader again. If the loading caller is
+    /// cancelled, a waiting caller takes over the load.
+    ///
+    /// # Errors
+    ///
+    /// Returns the loader's error, shared with every caller that waited for it.
+    pub async fn get_or_load<F, Fut, E>(&self, key: K, load: F) -> Result<V, LoadError>
+    where
+        K: Clone,
+        F: FnOnce(K) -> Fut,
+        Fut: Future<Output = Result<V, E>>,
+        E: Into<Box<dyn Error + Send + Sync>>,
+    {
+        let hash = self.hash(&key);
+        let mut load = Some(load);
+        loop {
+            if let Some(value) = self.get_live(hash, &key) {
+                return Ok(value);
+            }
+            let id = self.inner.next_load.fetch_add(1, Ordering::Relaxed);
+            let claim = self.shard(hash).loads.claim(
+                hash,
+                &key,
+                id,
+                || self.get_live(hash, &key),
+                || key.clone(),
+            );
+            match claim {
+                Err(value) => return Ok(value),
+                Ok(Claim::Wait(result)) => {
+                    if let Some(outcome) = load::wait(result).await {
+                        return outcome;
+                    }
+                }
+                Ok(Claim::Lead { id, sender }) => {
+                    let leader = Leader::new(self, hash, id, sender);
+                    // A caller leads at most once, because leading always returns.
+                    let Some(load) = load.take() else {
+                        unreachable!()
+                    };
+                    let outcome = load(key.clone()).await.map_err(LoadError::new);
+                    if let Ok(value) = &outcome {
+                        self.insert(key, value.clone());
+                    }
+                    leader.finish(outcome.clone());
+                    return outcome;
+                }
+            }
+        }
     }
 
     /// Removes the key's entry and returns its value.
@@ -228,6 +283,23 @@ where
         (key.weigh() as u64)
             .saturating_add(value.weigh() as u64)
             .saturating_add(self.inner.overhead)
+    }
+
+    /// Returns the value if present and not expired, removing it if expired.
+    fn get_live<Q>(&self, hash: u64, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        let now = self.now();
+        match self.shard(hash).lookup(hash, key, now) {
+            Lookup::Fresh(value) | Lookup::Stale(value) => Some(value),
+            Lookup::Expired => {
+                self.remove_expired(hash, key, now);
+                None
+            }
+            Lookup::Missing => None,
+        }
     }
 
     fn remove_expired<Q>(&self, hash: u64, key: &Q, now: Nanos)
@@ -287,6 +359,50 @@ impl<K, V, S> Cache<K, V, S> {
     fn shard(&self, hash: u64) -> &Shard<K, V> {
         // The table uses the low bits and the tag the top bits, so shard by the middle.
         &self.inner.shards[(hash >> 32) as usize & self.inner.shard_mask]
+    }
+}
+
+/// Owns a running load. Dropping it without [`Leader::finish`], for example when
+/// the loading task is cancelled or panics, releases the key so waiters retry.
+struct Leader<'a, K, V, S> {
+    cache: &'a Cache<K, V, S>,
+    hash: u64,
+    id: u64,
+    sender: watch::Sender<Outcome<V>>,
+}
+
+impl<'a, K, V, S> Leader<'a, K, V, S> {
+    fn new(
+        cache: &'a Cache<K, V, S>,
+        hash: u64,
+        id: u64,
+        sender: watch::Sender<Outcome<V>>,
+    ) -> Self {
+        Self {
+            cache,
+            hash,
+            id,
+            sender,
+        }
+    }
+
+    /// Publishes the result. The value is already cached, so callers arriving after
+    /// the release find it there.
+    fn finish(self, outcome: Result<V, LoadError>) {
+        self.cache
+            .shard(self.hash)
+            .loads
+            .release(self.hash, self.id);
+        self.sender.send_replace(Some(outcome));
+    }
+}
+
+impl<K, V, S> Drop for Leader<'_, K, V, S> {
+    fn drop(&mut self) {
+        self.cache
+            .shard(self.hash)
+            .loads
+            .release(self.hash, self.id);
     }
 }
 

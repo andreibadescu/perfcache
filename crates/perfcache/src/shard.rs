@@ -11,6 +11,7 @@ use perfcache_core::policy::{Evicted, NodeId};
 use perfcache_core::{FrequencySketch, Policy};
 
 use crate::buffer::ReadBuffer;
+use crate::load::Loads;
 
 /// Time in nanoseconds on the cache's clock. `NEVER` is later than any reading.
 pub(crate) type Nanos = u64;
@@ -61,6 +62,7 @@ pub(crate) struct Shard<K, V> {
     map: RwLock<HashTable<Entry<K, V>>>,
     policy: Mutex<Policy>,
     reads: ReadBuffer,
+    pub(crate) loads: Loads<K, V>,
 }
 
 /// What an insert did. Everything it took out of the cache is returned, so user
@@ -77,6 +79,7 @@ impl<K: Eq, V: Clone> Shard<K, V> {
             map: RwLock::new(HashTable::new()),
             policy: Mutex::new(Policy::new(capacity)),
             reads: ReadBuffer::new(),
+            loads: Loads::new(),
         }
     }
 

@@ -6,9 +6,12 @@
 mod buffer;
 mod cache;
 mod clock;
+mod error;
+mod load;
 mod shard;
 mod weigh;
 
 pub use cache::{Cache, CacheBuilder};
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use error::LoadError;
 pub use weigh::Weigh;
