@@ -24,6 +24,10 @@
 
 - [x] 4.1 Document running the server, the client example and the outage behavior in the README
 
+## Repairs
+
+- [x] R1 End fetch registrations when a request is cancelled, and detect connections that die without closing by sending heartbeats
+
 ## Evidence
 
 - PASS | Stored value round-trips | scripts/dev-vm run cargo test -p perfcache-server --test server stored_value_round_trips | SET of 8 binary bytes with a 60 s TTL, then GET: same bytes, same version as the SET reply, remaining TTL between 59 and 60 s; missing key gives NotFound with version 0
@@ -39,3 +43,4 @@
 - PASS | L1 keeps serving during an L2 outage | scripts/dev-vm run cargo test -p perfcache --test coherence outage_serves_l1_calls_loaders_and_reconnect_clears_l1 | server stopped; B kept returning its cached value every 50 ms until 1.2 s of its 1.5 s TTL, and after the TTL get returned Unavailable
 - PASS | Misses go to the loader during an outage | scripts/dev-vm run cargo test -p perfcache --test coherence outage_serves_l1_calls_loaders_and_reconnect_clears_l1 | with L2 down, 50 concurrent get_or_load calls for a new key ran the loader once and all returned its value with no error; the value was cached in L1 only
 - PASS | Reconnect clears L1 | scripts/dev-vm run cargo test -p perfcache --test coherence outage_serves_l1_calls_loaders_and_reconnect_clears_l1, 3 runs | server restarted on the same port: B reconnected 0.7-1.2 s later (limit 2 s), metrics.reconnects 1, L1 entry count 0, and reads went to the new, empty server. Not clearing on reconnect fails the test
+- PASS | R1 | self-review found that a cancelled get or set left its fetch registration behind, and that a server that stopped answering without closing the socket was never replaced. cargo test -p perfcache --lib dropped_registration_is_ended and --test coherence connection_that_stops_answering_is_replaced, 3 runs | dropping a registration now ends it, which the unit test checks and which fails without the Drop. With the proxy stalled, B noticed in 3.01 s (heartbeat 1 s, timeout 1 s), kept serving L1, reconnected once unstalled and cleared L1; without the heartbeat it never notices

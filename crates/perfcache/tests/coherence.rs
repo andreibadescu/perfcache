@@ -325,3 +325,62 @@ async fn outage_serves_l1_calls_loaders_and_reconnect_clears_l1() {
             >= 1
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connection_that_stops_answering_is_replaced() {
+    let server = server().await;
+    let proxy = Proxy::start(server.addr()).await;
+    let b = client(proxy.addr, None).await;
+    b.set(b"k", &b"v"[..], None).await.unwrap();
+    assert!(b.cached(b"k").is_some());
+
+    // The server stops answering but the socket stays open, as after a host crash.
+    proxy.paused.store(true, Ordering::Release);
+    let stalled = Instant::now();
+    eventually("B notices the dead connection", || !b.metrics().connected).await;
+    let noticed = stalled.elapsed();
+    // One more PING may already be answered when the server stops, so allow two
+    // heartbeat intervals plus the request timeout.
+    assert!(
+        noticed < Duration::from_millis(3_500),
+        "noticed after {noticed:?}, heartbeat 1 s and timeout 1 s"
+    );
+    assert_eq!(
+        b.cached(b"k").as_deref(),
+        Some(&b"v"[..]),
+        "L1 keeps serving"
+    );
+
+    proxy.paused.store(false, Ordering::Release);
+    eventually("B reconnects", || b.metrics().reconnects == 1).await;
+    assert_eq!(b.l1_entry_count(), 0, "L1 cleared on reconnect");
+    assert_eq!(b.get(b"k").await.unwrap().as_deref(), Some(&b"v"[..]));
+    println!("dead connection noticed after {noticed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_reads_do_not_block_later_caching() {
+    let server = server().await;
+    let proxy = Proxy::start(server.addr()).await;
+    let a = client(server.addr(), None).await;
+    let b = client(proxy.addr, None).await;
+    a.set(b"k", &b"v1"[..], None).await.unwrap();
+    proxy.delay_gets.store(true, Ordering::Release);
+    // Abandon reads while their replies are held back.
+    for _ in 0..20 {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), b.get(b"k"))
+                .await
+                .is_err()
+        );
+    }
+    a.set(b"k", &b"v2"[..], None).await.unwrap();
+    proxy.delay_gets.store(false, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(b.get(b"k").await.unwrap().as_deref(), Some(&b"v2"[..]));
+    assert_eq!(
+        b.cached(b"k").as_deref(),
+        Some(&b"v2"[..]),
+        "a fresh read is cached after abandoned ones"
+    );
+}

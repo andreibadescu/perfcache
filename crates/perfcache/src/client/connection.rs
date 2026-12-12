@@ -120,6 +120,7 @@ pub(crate) async fn supervise(
                 tokio::select! {
                     () = read_loop(reader, leftover, &weak, &conn) => {}
                     () = write_loop(writer, outgoing) => {}
+                    () = heartbeat(&weak, &config) => {}
                     _ = stop.wait_for(|stop| *stop) => return,
                 }
                 if let Some(inner) = weak.upgrade() {
@@ -152,6 +153,22 @@ fn backoff(failures: u32, config: &ClientConfig) -> Duration {
         .min(config.reconnect_max);
     let jitter = RandomState::new().hash_one((failures, Instant::now())) % 1000;
     step / 2 + step / 2 * u32::try_from(jitter).unwrap_or(0) / 1000
+}
+
+/// Returns when a `PING` on the current connection gets no reply in time.
+async fn heartbeat(weak: &Weak<Inner>, config: &ClientConfig) {
+    loop {
+        tokio::time::sleep(config.heartbeat_interval).await;
+        let Some(inner) = weak.upgrade() else { return };
+        if inner
+            .link
+            .request(&Frame::Ping, config.request_timeout)
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 async fn establish(config: &ClientConfig) -> Result<(TcpStream, Vec<u8>), ClientError> {

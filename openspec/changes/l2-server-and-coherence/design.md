@@ -100,7 +100,7 @@ data source, so losing any cache state costs latency, not data.
 | Event | Effect | Recovery |
 | --- | --- | --- |
 | L2 restarts | All L2 entries lost, `run_id` changes | Clients reconnect, clear L1 and refill through their loaders |
-| Connection to L2 lost | Invalidations stop arriving | L1 serves until TTL, misses go to loaders, reconnect with capped exponential backoff and jitter, clear L1 on reconnect |
+| Connection to L2 lost | Invalidations stop arriving | L1 serves until TTL, misses go to loaders, reconnect with capped exponential backoff and jitter, clear L1 on reconnect. A `PING` heartbeat every second replaces a connection that stops answering without closing |
 | Slow subscriber | Invalidations dropped | `RESET` clears that client's L1 |
 | Application instance restarts | Its L1 is empty | Normal misses |
 

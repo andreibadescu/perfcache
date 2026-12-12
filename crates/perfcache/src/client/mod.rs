@@ -14,7 +14,7 @@ use tokio::sync::watch;
 
 use crate::cache::{Cache, Loaded};
 use crate::error::LoadError;
-use coherence::{Coherence, L1, Versioned};
+use coherence::{Coherence, L1, Registration, Versioned};
 use connection::Link;
 
 /// Client settings.
@@ -35,11 +35,16 @@ pub struct ClientConfig {
     pub reconnect_min: Duration,
     /// Longest reconnect delay.
     pub reconnect_max: Duration,
+    /// How often an idle connection is checked with `PING`. A connection whose
+    /// `PING` gets no reply within the request timeout is replaced, so a server
+    /// that vanished without closing the socket is noticed.
+    pub heartbeat_interval: Duration,
 }
 
 impl ClientConfig {
     /// Settings for a server address with defaults: 64 MiB of L1, a 5-minute TTL,
-    /// no refresh, 1 s request timeout, reconnect delays from 50 ms to 2 s.
+    /// no refresh, 1 s request timeout, reconnect delays from 50 ms to 2 s and a
+    /// heartbeat every second.
     #[must_use]
     pub fn new(server: impl Into<String>) -> Self {
         Self {
@@ -50,6 +55,7 @@ impl ClientConfig {
             request_timeout: Duration::from_secs(1),
             reconnect_min: Duration::from_millis(50),
             reconnect_max: Duration::from_secs(2),
+            heartbeat_interval: Duration::from_secs(1),
         }
     }
 }
@@ -327,38 +333,27 @@ impl Client {
     /// Reads from L2 and caches the value unless an invalidation overtook it.
     async fn fetch(&self, key: Arc<[u8]>) -> Result<Option<Versioned>, ClientError> {
         let inner = &self.inner;
-        let generation = inner.coherence.begin(&key);
-        let reply = self.call(&Frame::Get { key: key.to_vec() }).await;
-        let found = match reply {
-            Ok(Reply {
+        let registration = Registration::begin(&inner.coherence, &inner.l1, &key);
+        match self.call(&Frame::Get { key: key.to_vec() }).await? {
+            Reply {
                 status: Status::Ok,
                 version,
                 ttl_ms,
                 value,
-            }) => {
+            } => {
                 inner.metrics.inc(&inner.metrics.l2_hits);
                 let found = Versioned {
                     value: Arc::from(value),
                     version,
                 };
-                inner.coherence.finish(
-                    &inner.l1,
-                    &key,
-                    generation,
-                    Some((&found, self.l1_ttl(ttl_ms))),
-                );
+                registration.finish(Some((&found, self.l1_ttl(ttl_ms))));
                 Ok(Some(found))
             }
-            Ok(_) => {
+            _ => {
                 inner.metrics.inc(&inner.metrics.l2_misses);
                 Ok(None)
             }
-            Err(error) => Err(error),
-        };
-        if !matches!(found, Ok(Some(_))) {
-            inner.coherence.finish(&inner.l1, &key, generation, None);
         }
-        found
     }
 
     async fn load_through<F, Fut, T, E>(
@@ -378,36 +373,25 @@ impl Client {
             return Ok(found);
         }
         // Registered before the loader runs, so an invalidation during it is seen.
-        let generation = inner.coherence.begin(&key);
+        let registration = Registration::begin(&inner.coherence, &inner.l1, &key);
         inner.metrics.inc(&inner.metrics.loader_calls);
-        let loaded = match load(key.clone()).await {
-            Ok(value) => value.into(),
-            Err(error) => {
-                inner.coherence.finish(&inner.l1, &key, generation, None);
-                return Err(LoadError::new(error));
-            }
-        };
+        let loaded: Arc<[u8]> = load(key.clone()).await.map_err(LoadError::new)?.into();
         let ttl = inner.config.time_to_live;
-        let value = match self.write(key.clone(), loaded.clone(), ttl).await {
-            Ok(version) => {
-                inner.coherence.finish(&inner.l1, &key, generation, None);
-                Versioned {
-                    value: loaded,
-                    version,
-                }
-            }
+        match self.write(key, loaded.clone(), ttl).await {
+            // The write cached the value with its version.
+            Ok(version) => Ok(Versioned {
+                value: loaded,
+                version,
+            }),
             Err(_) => {
                 let local = Versioned {
                     value: loaded,
                     version: 0,
                 };
-                inner
-                    .coherence
-                    .finish(&inner.l1, &key, generation, Some((&local, ttl)));
-                local
+                registration.finish(Some((&local, ttl)));
+                Ok(local)
             }
-        };
-        Ok(value)
+        }
     }
 
     async fn write(
@@ -420,28 +404,21 @@ impl Client {
         let ttl_ms = ttl.map_or(0, |ttl| {
             u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1)
         });
-        let generation = inner.coherence.begin(&key);
+        let registration = Registration::begin(&inner.coherence, &inner.l1, &key);
         let frame = Frame::Set {
             key: key.to_vec(),
             value: value.to_vec(),
             ttl_ms,
         };
-        match self.call(&frame).await {
-            Ok(reply) => {
-                let written = Versioned {
-                    value,
-                    version: reply.version,
-                };
-                inner
-                    .coherence
-                    .finish(&inner.l1, &key, generation, Some((&written, ttl)));
-                Ok(reply.version)
-            }
-            Err(error) => {
-                inner.coherence.finish(&inner.l1, &key, generation, None);
-                Err(error)
-            }
-        }
+        let reply = self.call(&frame).await?;
+        registration.finish(Some((
+            &Versioned {
+                value,
+                version: reply.version,
+            },
+            ttl,
+        )));
+        Ok(reply.version)
     }
 
     async fn call(&self, frame: &Frame) -> Result<Reply, ClientError> {

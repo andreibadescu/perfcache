@@ -117,6 +117,45 @@ impl Coherence {
     }
 }
 
+/// A registered fetch or write. Dropping it unfinished, for example when the request
+/// future is cancelled, ends the registration without caching anything.
+pub(crate) struct Registration<'a> {
+    coherence: &'a Coherence,
+    l1: &'a L1,
+    key: Arc<[u8]>,
+    generation: u64,
+    open: bool,
+}
+
+impl<'a> Registration<'a> {
+    pub(crate) fn begin(coherence: &'a Coherence, l1: &'a L1, key: &Arc<[u8]>) -> Self {
+        let generation = coherence.begin(key);
+        Self {
+            coherence,
+            l1,
+            key: key.clone(),
+            generation,
+            open: true,
+        }
+    }
+
+    /// Ends the registration, caching `value` if nothing newer was seen meanwhile.
+    pub(crate) fn finish(mut self, value: Option<(&Versioned, Option<Duration>)>) -> bool {
+        self.open = false;
+        self.coherence
+            .finish(self.l1, &self.key, self.generation, value)
+    }
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            self.coherence
+                .finish(self.l1, &self.key, self.generation, None);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +209,18 @@ mod tests {
         assert!(coherence.finish(&l1, &key, fast, Some((&value(9), None))));
         assert!(!coherence.finish(&l1, &key, slow, Some((&value(4), None))));
         assert_eq!(l1.get(&key[..]).map(|v| v.version), Some(9));
+    }
+
+    #[test]
+    fn dropped_registration_is_ended() {
+        let (coherence, l1, key) = (Coherence::default(), l1(), key());
+        let registration = Registration::begin(&coherence, &l1, &key);
+        assert_eq!(coherence.lock().fetching.len(), 1);
+        drop(registration);
+        assert!(coherence.lock().fetching.is_empty());
+        let registration = Registration::begin(&coherence, &l1, &key);
+        assert!(registration.finish(Some((&value(2), None))));
+        assert!(coherence.lock().fetching.is_empty());
     }
 
     #[test]

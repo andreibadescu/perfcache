@@ -308,6 +308,7 @@ When something goes wrong:
 | A fetch races a newer write | Returns the fetched value to its caller but does not cache it |
 | The server drops this client's invalidations (slow reader) | Receives `RESET` and clears its whole L1 |
 | L2 is unreachable | Serves L1 until entries expire; `get_or_load` calls the loader and caches in L1 only; `get` and `set` return `ClientError::Unavailable` |
+| L2 stops answering but the socket stays open | A `PING` heartbeat (every second by default) gets no reply, so the client drops the connection and treats it as unreachable |
 | L2 comes back, or restarts empty | Reconnects with backoff from 50 ms to 2 s with jitter, clears its whole L1 and counts the reconnect |
 
 The worst-case staleness is the TTL, so choose `time_to_live` with that in mind.
