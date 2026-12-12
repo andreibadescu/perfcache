@@ -59,6 +59,9 @@ FILENAME!=ARGV[1] {
 /^#+[[:space:]]/ { evidence=($0=="## Evidence"); if (evidence) sections++; next }
 /^[[:space:]]*[-*+][[:space:]]+\[[^]]+\]\(/ { next }
 /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]*\[/ {
+    # Ticking a task needs a commit, which invalidates the review it would record.
+    if ($0 ~ /\.\/flow|[Aa]dversarial/)
+        error("Review and ./flow follow AGENTS.md and are never tasks. Remove: " $0)
     if (!sub(/^[[:space:]]*-[[:space:]]+\[[xX]\][[:space:]]+/, "") || !NF)
         error("Unfinished or invalid task: " $0)
     if ($0 ~ /^([0-9.]+[[:space:]]+)?R[0-9]+([:.)]|[[:space:]]|$)/) {

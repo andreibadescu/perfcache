@@ -24,7 +24,7 @@ or commit it. Defaults grant no permissions.
 ## Planned changes
 
 1. Read `openspec/config.yaml`. Commit one plan before or with implementation.
-   Start at the first open task. Verify each scenario, update docs and record evidence.
+   Review and `./flow` are steps 2 and 3, never tasks. Start at the first open task. Verify each scenario, update docs and record evidence.
 2. Commit intended changes locally. Use [one review](.agents/skills/adversarial-review/SKILL.md).
    For fresh review pass only scope, acceptance criteria, base and candidate SHA.
    Add specialist input only for specific risks. Label self-review explicitly.
