@@ -8,12 +8,16 @@ Little-endian, length-prefixed frames over TCP:
 u32 length | u8 opcode | u8 flags | u32 request_id | payload
 ```
 
+- `length` counts every byte after itself. `flags` must be 0 in version 1.
 - Client opcodes: `HELLO(version, wants_invalidations)`, `GET`, `SET(ttl, value)`,
   `DEL`, `PING`.
-- Server opcodes: `REPLY` (status, version, ttl, value), `ERROR(code, text)`,
-  `INVALIDATE(batch of key, version)`, `RESET`.
-- The handshake returns the server's protocol versions, limits and a random
-  `run_id` that changes on every server start.
+- Server opcodes: `WELCOME`, `REPLY` (status, version, ttl, value),
+  `ERROR(code, text)`, `INVALIDATE(batch of key, version)`, `RESET`.
+- `WELCOME` answers the handshake with the server's protocol versions, limits and
+  a random `run_id` that changes on every server start.
+- Decoding is strict: a frame decodes only if re-encoding gives the same bytes.
+  The fuzz target runs on stable Rust as a property test that feeds random and
+  mutated frames to the decoder, so it needs no nightly toolchain.
 - Frames have a configurable maximum length (default 8 MiB). Larger frames,
   unknown opcodes and bad payloads close that connection.
 - Every reply carries the request id, so clients can pipeline and match replies.

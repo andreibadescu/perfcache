@@ -1,10 +1,13 @@
 [package]
 name = "perfcache-core"
-description = "Eviction policy shared by the perfcache L1 cache and L2 server"
+description = "Eviction policy, slot hashing and wire protocol shared by the perfcache L1 cache and L2 server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[dependencies]
+twox-hash.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

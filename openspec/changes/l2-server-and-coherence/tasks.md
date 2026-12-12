@@ -2,7 +2,7 @@
 
 ## 1. Protocol
 
-- [ ] 1.1 Slot hashing and protocol frames with encode and decode, round-trip property tests and a fuzz target
+- [x] 1.1 Slot hashing and protocol frames with encode and decode, round-trip property tests and a fuzz target
 
 ## 2. L2 server
 

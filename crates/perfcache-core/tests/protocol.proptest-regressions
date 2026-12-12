@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e444f6c5b61e27a4bcd67a7e5a40b1305c83dfa499d52eab602fd1fecb1d1a5e # shrinks to frame = Hello { version: 0, wants_invalidations: false }, flips = [(Index(17027763760347278415), 2)]
