@@ -73,9 +73,11 @@ git -c advice.detachedHead=false checkout -q --detach "$2"
 echo "Lab clone $dir at $2" >&2
 ' sh "$name" "$sha"
 
+    # The guest sees a generic CPU, so the host's model goes in LAB_HOST for reports.
+    host="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m), $(($(sysctl -n hw.memsize 2>/dev/null || echo 0) >> 30)) GiB"
     status=0
-    guest sh -c '. /etc/profile.d/perfcache.sh && cd "$HOME/perfcache-runs/$1" && shift && exec "$@"' \
-        sh "$name" "$@" || status=$?
+    guest sh -c '. /etc/profile.d/perfcache.sh && cd "$HOME/perfcache-runs/$1" && LAB_HOST=$2 && export LAB_HOST && shift 2 && exec "$@"' \
+        sh "$name" "$host" "$@" || status=$?
 
     # Host tar refuses absolute paths, .. and extraction through symlinks.
     out=$root/.artifacts/lab/$name

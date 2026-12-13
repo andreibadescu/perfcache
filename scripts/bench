@@ -92,6 +92,7 @@ cat > "$out/env.json" <<JSON
 {
   "started": "$started",
   "perfcache commit": "$commit",
+  "host": "$(json_escape "${LAB_HOST:-not recorded, run through scripts/lab}")",
   "cpu": "$(json_escape "$vendor $cpu"), $(nproc) CPUs in the VM",
   "memory": "$(json_escape "$(free -h | awk '/^Mem:/ {print $2}') in the VM")",
   "kernel": "$(uname -sr)",
