@@ -18,7 +18,10 @@
   (`PERFCACHE_TIMEOUT`, default `1s`) for connecting and for each reply. A flag
   wins over its variable.
 - **Client.** The client commands use blocking `std::net` sockets with read and
-  write timeouts. They need no async runtime, and one-shot commands should not
+  write timeouts. Replies are read up to the frame limit the server announces in
+  its welcome, and `set` refuses a value above the server's value limit before
+  sending it, because a frame over the limit closes the connection before the
+  server's error can be read. They need no async runtime, and one-shot commands should not
   start the two-tier client's L1, heartbeat and reconnect loop. One connection,
   a `Hello` without invalidations, then one request.
 - **Output.** `get` writes the value's bytes to stdout unchanged, with no newline,
@@ -34,8 +37,8 @@
 - **Bench.** `--connections` (4) threads, each on its own connection with
   `--pipeline` (16) requests in flight, for `--duration` (5s), over `--keys`
   (10000) uniformly random keys with `--value-size` (100) byte values and
-  `--reads` (90) percent reads. Each connection first writes its share of the keys,
-  so reads hit unless the server evicts. The report shows requests, the rate,
+  `--reads` (90) percent reads. Before the load starts, the first connection
+  writes every key, `--pipeline` at a time, so reads hit unless the server evicts. The report shows requests, the rate,
   failed requests, the read hit ratio and latency percentiles, timed from send to
   reply. It is closed-loop, so a stalled server lowers the rate rather than showing
   as latency. The output says so, and the lab benchmark stays the measurement of

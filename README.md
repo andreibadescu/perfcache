@@ -286,6 +286,7 @@ container publishes no ports, so run both in one container:
 scripts/dev-vm shell
 cargo build --locked --release -p perfcache-cli
 target/release/perfcache server --memory-limit 512Mi 2>/tmp/server.log &
+until target/release/perfcache ping >/dev/null 2>&1; do sleep 0.1; done
 target/release/perfcache set greeting hello --ttl 10m
 target/release/perfcache get greeting; echo
 target/release/perfcache ping
@@ -295,9 +296,9 @@ target/release/perfcache stats
 ```text
 1
 hello
-reply from 127.0.0.1:7470 in 0.085 ms
+reply from 127.0.0.1:7470 in 0.058 ms
 perfcache_connections 0
-perfcache_connections_total 3
+perfcache_connections_total 4
 perfcache_requests_total{op="get"} 1
 perfcache_requests_total{op="set"} 1
 ...

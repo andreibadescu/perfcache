@@ -8,6 +8,7 @@ use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 use common::config;
+use perfcache_server::Config;
 use support::{Running, closed_port, perfcache, text};
 
 #[test]
@@ -121,21 +122,69 @@ fn unreachable_server_exits_3() {
         );
         assert!(started.elapsed() < Duration::from_secs(5), "{args:?}");
     }
+
+    // A server that accepts connections but never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = silent.local_addr().unwrap().to_string();
+    for args in [&["get", "k"][..], &["bench", "--duration", "1s"]] {
+        let started = Instant::now();
+        let output = perfcache(
+            &[args, &["--server", &addr, "--timeout", "300ms"]].concat(),
+            &[],
+            b"",
+        );
+        let elapsed = started.elapsed();
+        let (stdout, stderr) = text(&output);
+        assert_eq!(output.status.code(), Some(3), "{args:?}: {stdout} {stderr}");
+        assert!(
+            stderr.contains(&format!("no answer from {addr} within the timeout")),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(300) && elapsed < Duration::from_secs(2),
+            "{args:?} gave up after {elapsed:?}"
+        );
+    }
 }
 
 #[test]
 fn server_error_exits_3() {
     let running = Running::start(config());
-    let too_large = vec![b'x'; 100 * 1024];
-    let output = perfcache(
-        &["set", "big", "--server", &running.addr()],
-        &[],
-        &too_large,
-    );
-    let (stdout, stderr) = text(&output);
-    assert_eq!(output.status.code(), Some(3), "{stdout} {stderr}");
-    assert!(stderr.contains("exceeds the maximum of 65536"), "{stderr}");
-    assert_eq!(stdout, "");
+    // Above the value limit, and above the 8 MiB frame limit too.
+    for size in [100 * 1024, 8_400_000] {
+        let too_large = vec![b'x'; size];
+        let output = perfcache(
+            &["set", "big", "--server", &running.addr()],
+            &[],
+            &too_large,
+        );
+        let (stdout, stderr) = text(&output);
+        assert_eq!(output.status.code(), Some(3), "{size}: {stdout} {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "value of {size} bytes exceeds the maximum of 65536"
+            )),
+            "{size}: {stderr}"
+        );
+        assert_eq!(stdout, "");
+    }
+}
+
+#[test]
+fn values_up_to_the_servers_frame_limit_round_trip() {
+    let running = Running::start(Config {
+        memory_limit: 1 << 30,
+        max_frame: 64 << 20,
+        max_value_size: 32 << 20,
+        ..config()
+    });
+    let server = running.addr();
+    let value: Vec<u8> = (0..10_000_000u32).map(|i| (i % 251) as u8).collect();
+    let output = perfcache(&["set", "big", "--server", &server], &[], &value);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output).1);
+    let output = perfcache(&["get", "big", "--server", &server], &[], b"");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output).1);
+    assert!(output.stdout == value, "get returns the 10 MB value");
 }
 
 #[test]

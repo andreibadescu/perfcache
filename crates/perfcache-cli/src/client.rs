@@ -20,6 +20,8 @@ pub(crate) struct Connection {
     addr: String,
     /// The server's largest accepted value.
     pub(crate) max_value: u32,
+    /// The server's largest frame, which bounds its replies too.
+    max_frame: u32,
 }
 
 impl Connection {
@@ -31,6 +33,7 @@ impl Connection {
             next_id: 1,
             addr: addr.to_owned(),
             max_value: 0,
+            max_frame: DEFAULT_MAX_FRAME,
         };
         let hello = Frame::Hello {
             version: PROTOCOL_VERSION,
@@ -40,7 +43,10 @@ impl Connection {
         conn.request(&hello, &mut out)?;
         conn.write(&out)?;
         match conn.recv()?.frame {
-            Frame::Welcome(welcome) => conn.max_value = welcome.max_value,
+            Frame::Welcome(welcome) => {
+                conn.max_value = welcome.max_value;
+                conn.max_frame = welcome.max_frame;
+            }
             other => return Err(conn.refused(other)),
         }
         Ok(conn)
@@ -61,7 +67,7 @@ impl Connection {
 
     /// Returns the next frame already received, without waiting.
     pub(crate) fn try_next(&mut self) -> Result<Option<Decoded>, Failure> {
-        let decoded = protocol::decode(&self.buffer, DEFAULT_MAX_FRAME)
+        let decoded = protocol::decode(&self.buffer, self.max_frame)
             .map_err(|e| Failure::Failed(format!("bad frame from {}: {e}", self.addr)))?;
         if let Some(decoded) = &decoded {
             self.buffer.drain(..decoded.len);

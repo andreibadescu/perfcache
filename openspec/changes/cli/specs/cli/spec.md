@@ -56,8 +56,8 @@ success, a missing key, misuse and an unreachable server apart.
 
 #### Scenario: Server error exits 3
 
-- **WHEN** `perfcache set` sends a value larger than the server's maximum value size
-- **THEN** it exits 3 and prints the server's error on stderr
+- **WHEN** `perfcache set` is given a value larger than the server's maximum value size, below and above its frame limit
+- **THEN** it exits 3 and names the value's size and the server's maximum on stderr
 
 ### Requirement: Connection and metrics commands
 

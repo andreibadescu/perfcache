@@ -21,6 +21,10 @@
 - [x] 4.1 Run `./check` in the development container and verify each scenario
 - [x] 4.2 Run a quick perfcache benchmark and `perfcache bench` in the lab VM, and record the evidence
 
+## 5. Repairs
+
+- [ ] R1 Read frames up to the frame limit the server announces, refuse values above its value limit before sending, test a server that never replies, wait for the server in the README example and describe the pre-fill as built
+
 ## Evidence
 
 - PASS | Server runs as a subcommand | cargo test -p perfcache-cli --test server at f433424 (sigterm_drains_in_flight_requests, requests_arriving_during_the_drain_are_answered, readiness_drops_while_draining_and_the_timeout_is_enforced, malformed_frame_closes_only_that_connection, all launching `perfcache server`) | 5 passed; all 5 failed against a stub `main` first; in the lab at c746599 `perfcache server` served 13.2 M requests, then logged "all connections drained, exiting" on SIGTERM and exited 0

@@ -83,8 +83,17 @@ fn set(args: &Args) -> Result<(), Failure> {
             Failure::Failed(format!("cannot read the value from standard input: {e}"))
         })?;
     }
+    let mut conn = Connection::open(&server, timeout)?;
+    // A frame over the server's limit would close the connection before its error arrived.
+    if value.len() > conn.max_value as usize {
+        return Err(Failure::Failed(format!(
+            "value of {} bytes exceeds the maximum of {} that {server} accepts",
+            value.len(),
+            conn.max_value
+        )));
+    }
     let key = args.positional[0].as_bytes().to_vec();
-    let reply = Connection::open(&server, timeout)?.call(&Frame::Set { key, value, ttl_ms })?;
+    let reply = conn.call(&Frame::Set { key, value, ttl_ms })?;
     writeln!(io::stdout(), "{}", reply.version).map_err(|e| output(&e))
 }
 
