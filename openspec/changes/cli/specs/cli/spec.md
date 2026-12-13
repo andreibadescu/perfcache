@@ -105,3 +105,8 @@ non-zero when requests fail.
 
 - **WHEN** the server is killed while `perfcache bench` runs
 - **THEN** bench stops, reports the lost connection on stderr and exits 3
+
+#### Scenario: Refused requests fail the bench
+
+- **WHEN** the server answers bench's reads with error frames
+- **THEN** bench still prints its report, with the number of failed requests, and exits 3
