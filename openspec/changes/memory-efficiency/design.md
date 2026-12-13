@@ -26,13 +26,17 @@ Redis reached 74.81% and 79.90% in the reviewed run of `bench-method`. With almo
 all memory in the L2 (1/256), perfcache still trails Redis by 1 point at 1 GiB:
 its eviction policy does not make up for its per-entry overhead.
 
-## Rejected: exact accounting in the L2 store
+## Deferred: exact accounting in the L2 store
 
 Counting each shard's real table and policy allocations against its budget,
 instead of a worst-case share per entry, was tried with a store test that fills
 4 MiB with 500-byte values. It held 5,308 entries against 5,482 with worst-case
-accounting. The table grows when full and never shrinks, so after a growth the
-shard pays for a doubled table while eviction keeps it barely half full, which is
-the worst case the old formula already assumed, for good. A version that refuses to
-grow the table when the budget cannot afford it, and evicts instead, would be
-needed. That is left for a later change.
+accounting, which looked like a loss. A probe of the real allocations then showed
+why: under churn, worst-case accounting itself exceeds the limit, by 2.1% at
+4 MiB and 3.9% at 64 MiB. Evictions leave deleted markers in the hash table, and
+once they use up its free slots the table doubles even though the live entries
+would fit, which costs more than the worst case the per-entry formula assumes.
+Exact accounting keeps the limit, so the extra entries were never really
+affordable. Fixing both, by accounting exactly and rebuilding the table in place
+instead of doubling it when the live entries still fit, is the next change,
+`exact-memory`.
