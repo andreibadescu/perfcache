@@ -141,7 +141,6 @@ struct Recorder {
 /// Every this many requests, the generator also measures the cost of starting a task.
 const FLOOR_SAMPLE: u64 = 100;
 
-#[expect(clippy::too_many_lines, reason = "split in the lean-refactor change")]
 async fn phase(
     target: &Arc<Target>,
     zipf: &Arc<Zipf>,
@@ -149,16 +148,7 @@ async fn phase(
     duration: Duration,
     seed: u64,
 ) -> Result<LatencyRepeat, BoxError> {
-    let histogram =
-        || Mutex::new(Histogram::new_with_bounds(1, 60_000_000_000, 3).expect("valid bounds"));
-    let recorder = Arc::new(Recorder {
-        reads: histogram(),
-        writes: histogram(),
-        floor: histogram(),
-        read_misses: AtomicU64::new(0),
-        errors: AtomicU64::new(0),
-        in_process: AtomicU64::new(0),
-    });
+    let recorder = Arc::new(Recorder::new());
     let in_flight = Arc::new(AtomicUsize::new(0));
     let interval = Duration::from_secs_f64(1.0 / rate);
     // A generous head start: starting the generator thread took up to 10 ms, and
@@ -166,7 +156,7 @@ async fn phase(
     let start = Instant::now() + Duration::from_millis(250);
     let end = start + duration;
     let runtime = tokio::runtime::Handle::current();
-    let (target_for_generator, zipf, recorder_for_generator, counter) = (
+    let (target, zipf, generator_recorder, counter) = (
         target.clone(),
         zipf.clone(),
         recorder.clone(),
@@ -175,8 +165,8 @@ async fn phase(
     // The generator runs on its own thread so the schedule does not wait for the
     // runtime's workers. It spins until each start, which costs one CPU.
     let generator = tokio::task::spawn_blocking(move || -> Result<Histogram<u64>, String> {
-        let mut lag =
-            Histogram::<u64>::new_with_bounds(1, 60_000_000_000, 3).expect("valid bounds");
+        let recorder = generator_recorder;
+        let mut lag = histogram();
         let mut rng = Rng::new(seed);
         let mut sent: u64 = 0;
         loop {
@@ -184,23 +174,8 @@ async fn phase(
             if due >= end {
                 return Ok(lag);
             }
-            let now = Instant::now();
-            if due > now {
-                // Sleeps in this VM overshoot by up to 10 ms, so only long waits sleep,
-                // and they wake 15 ms early to spin the rest.
-                let left = due - now;
-                if left > Duration::from_millis(20) {
-                    std::thread::sleep(left.saturating_sub(Duration::from_millis(15)));
-                } else {
-                    std::hint::spin_loop();
-                }
-                continue;
-            }
-            lag.saturating_record(
-                u64::try_from((now - due).as_nanos())
-                    .unwrap_or(u64::MAX)
-                    .max(1),
-            );
+            let now = wait_until(due);
+            lag.saturating_record(nanos_since(due, now));
             if counter.load(Ordering::Acquire) >= MAX_IN_FLIGHT {
                 return Err(format!(
                     "target saturated at {rate} requests/s: {MAX_IN_FLIGHT} requests in flight"
@@ -210,74 +185,34 @@ async fn phase(
             let read = rng.unit() < READ_RATIO;
             let instance = usize::try_from(sent % INSTANCES as u64).expect("below INSTANCES");
             if sent.is_multiple_of(FLOOR_SAMPLE) {
-                let (recorder, counter) = (recorder_for_generator.clone(), counter.clone());
+                let (recorder, counter) = (recorder.clone(), counter.clone());
                 counter.fetch_add(1, Ordering::AcqRel);
                 let spawned = Instant::now();
                 runtime.spawn(async move {
-                    let nanos = u64::try_from(spawned.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                    recorder
-                        .floor
-                        .lock()
-                        .expect("histogram lock")
-                        .saturating_record(nanos.max(1));
+                    Recorder::record(&recorder.floor, spawned);
                     counter.fetch_sub(1, Ordering::AcqRel);
                 });
             }
             // An application reads its L1 synchronously, so a hit costs no task.
-            if read && target_for_generator.cached(instance, &key_name(key)) {
-                let nanos = u64::try_from(due.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                recorder_for_generator
-                    .reads
-                    .lock()
-                    .expect("histogram lock")
-                    .saturating_record(nanos.max(1));
-                recorder_for_generator
-                    .in_process
-                    .fetch_add(1, Ordering::Relaxed);
-                sent += 1;
-                continue;
-            }
-            let (target, recorder, counter) = (
-                target_for_generator.clone(),
-                recorder_for_generator.clone(),
-                counter.clone(),
-            );
-            counter.fetch_add(1, Ordering::AcqRel);
-            runtime.spawn(async move {
-                let name = key_name(key);
-                let outcome = if read {
-                    target
-                        .get(instance, &name)
-                        .await
-                        .map(|found| found.is_none())
-                } else {
-                    target
-                        .set(instance, &name, value(key, sent), None)
-                        .await
-                        .map(|()| false)
+            if read && target.cached(instance, &key_name(key)) {
+                Recorder::record(&recorder.reads, due);
+                recorder.in_process.fetch_add(1, Ordering::Relaxed);
+            } else {
+                let request = Request {
+                    instance,
+                    key,
+                    read,
+                    sent,
+                    due,
                 };
-                let nanos = u64::try_from(due.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                match outcome {
-                    Ok(missed) => {
-                        let histogram = if read {
-                            &recorder.reads
-                        } else {
-                            &recorder.writes
-                        };
-                        histogram
-                            .lock()
-                            .expect("histogram lock")
-                            .saturating_record(nanos.max(1));
-                        if missed {
-                            recorder.read_misses.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    Err(_) => {
-                        recorder.errors.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-                counter.fetch_sub(1, Ordering::AcqRel);
-            });
+                let (target, recorder, counter) =
+                    (target.clone(), recorder.clone(), counter.clone());
+                counter.fetch_add(1, Ordering::AcqRel);
+                runtime.spawn(async move {
+                    request.run(&target, &recorder).await;
+                    counter.fetch_sub(1, Ordering::AcqRel);
+                });
+            }
             sent += 1;
         }
     });
@@ -285,26 +220,122 @@ async fn phase(
     while in_flight.load(Ordering::Acquire) > 0 {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    let elapsed = start.elapsed();
-    let reads = recorder.reads.lock().expect("histogram lock");
-    let writes = recorder.writes.lock().expect("histogram lock");
-    let floor = recorder.floor.lock().expect("histogram lock");
-    let us = |nanos: u64| nanos as f64 / 1_000.0;
-    Ok(LatencyRepeat {
-        p50_us: us(reads.value_at_quantile(0.50)),
-        p99_us: us(reads.value_at_quantile(0.99)),
-        p999_us: us(reads.value_at_quantile(0.999)),
-        max_us: us(reads.max()),
-        throughput: (reads.len() + writes.len()) as f64 / elapsed.as_secs_f64(),
-        reads: reads.len(),
-        read_misses: recorder.read_misses.load(Ordering::Relaxed),
-        writes: writes.len(),
-        errors: recorder.errors.load(Ordering::Relaxed),
-        in_process: recorder.in_process.load(Ordering::Relaxed),
-        start_lag_p999_us: us(lag.value_at_quantile(0.999)),
-        floor_p50_us: us(floor.value_at_quantile(0.50)),
-        floor_p99_us: us(floor.value_at_quantile(0.99)),
-    })
+    Ok(recorder.summary(&lag, start.elapsed()))
+}
+
+fn histogram() -> Histogram<u64> {
+    Histogram::new_with_bounds(1, 60_000_000_000, 3).expect("valid bounds")
+}
+
+/// Nanoseconds from `since` to `now`, at least 1 so the histogram accepts it.
+fn nanos_since(since: Instant, now: Instant) -> u64 {
+    u64::try_from((now - since).as_nanos())
+        .unwrap_or(u64::MAX)
+        .max(1)
+}
+
+/// Waits until `due` and returns the time it woke.
+fn wait_until(due: Instant) -> Instant {
+    loop {
+        let now = Instant::now();
+        if now >= due {
+            return now;
+        }
+        // Sleeps in this VM overshoot by up to 10 ms, so only long waits sleep, and
+        // they wake 15 ms early to spin the rest.
+        let left = due - now;
+        if left > Duration::from_millis(20) {
+            std::thread::sleep(left.saturating_sub(Duration::from_millis(15)));
+        } else {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+/// One request the generator sent over the network.
+struct Request {
+    instance: usize,
+    key: u64,
+    read: bool,
+    sent: u64,
+    due: Instant,
+}
+
+impl Request {
+    async fn run(self, target: &Target, recorder: &Recorder) {
+        let name = key_name(self.key);
+        let outcome = if self.read {
+            target
+                .get(self.instance, &name)
+                .await
+                .map(|found| found.is_none())
+        } else {
+            target
+                .set(self.instance, &name, value(self.key, self.sent), None)
+                .await
+                .map(|()| false)
+        };
+        match outcome {
+            Ok(missed) => {
+                let histogram = if self.read {
+                    &recorder.reads
+                } else {
+                    &recorder.writes
+                };
+                Recorder::record(histogram, self.due);
+                if missed {
+                    recorder.read_misses.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Err(_) => {
+                recorder.errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl Recorder {
+    fn new() -> Self {
+        Self {
+            reads: Mutex::new(histogram()),
+            writes: Mutex::new(histogram()),
+            floor: Mutex::new(histogram()),
+            read_misses: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            in_process: AtomicU64::new(0),
+        }
+    }
+
+    /// Records the time from `since` to now.
+    fn record(histogram: &Mutex<Histogram<u64>>, since: Instant) {
+        let nanos = nanos_since(since, Instant::now());
+        histogram
+            .lock()
+            .expect("histogram lock")
+            .saturating_record(nanos);
+    }
+
+    fn summary(&self, lag: &Histogram<u64>, elapsed: Duration) -> LatencyRepeat {
+        let reads = self.reads.lock().expect("histogram lock");
+        let writes = self.writes.lock().expect("histogram lock");
+        let floor = self.floor.lock().expect("histogram lock");
+        let us = |nanos: u64| nanos as f64 / 1_000.0;
+        LatencyRepeat {
+            p50_us: us(reads.value_at_quantile(0.50)),
+            p99_us: us(reads.value_at_quantile(0.99)),
+            p999_us: us(reads.value_at_quantile(0.999)),
+            max_us: us(reads.max()),
+            throughput: (reads.len() + writes.len()) as f64 / elapsed.as_secs_f64(),
+            reads: reads.len(),
+            read_misses: self.read_misses.load(Ordering::Relaxed),
+            writes: writes.len(),
+            errors: self.errors.load(Ordering::Relaxed),
+            in_process: self.in_process.load(Ordering::Relaxed),
+            start_lag_p999_us: us(lag.value_at_quantile(0.999)),
+            floor_p50_us: us(floor.value_at_quantile(0.50)),
+            floor_p99_us: us(floor.value_at_quantile(0.99)),
+        }
+    }
 }
 
 /// 1,000 readers read one hot key across its expiry. perfcache uses `get_or_load`,

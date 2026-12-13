@@ -41,30 +41,30 @@ impl Metrics {
     }
 
     /// Renders every metric in the Prometheus text format.
-    #[expect(clippy::too_many_lines, reason = "split in the lean-refactor change")]
     pub fn render(&self, store: &Store, draining: bool) -> String {
-        let mut out = String::new();
+        let mut out = Exposition::default();
+        self.connection_metrics(&mut out);
+        store_metrics(&mut out, store);
+        self.refusal_metrics(&mut out, draining);
+        out.0
+    }
+
+    fn connection_metrics(&self, out: &mut Exposition) {
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
-        let mut metric = |name: &str, kind: &str, help: &str, samples: &[(&str, u64)]| {
-            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
-            for (labels, value) in samples {
-                let _ = writeln!(out, "{name}{labels} {value}");
-            }
-        };
         let connections = u64::try_from(self.connections.load(Ordering::Relaxed)).unwrap_or(0);
-        metric(
+        out.metric(
             "perfcache_connections",
             "gauge",
             "Open client connections.",
             &[("", connections)],
         );
-        metric(
+        out.metric(
             "perfcache_connections_total",
             "counter",
             "Client connections accepted.",
             &[("", get(&self.connections_total))],
         );
-        metric(
+        out.metric(
             "perfcache_requests_total",
             "counter",
             "Requests by operation.",
@@ -75,78 +75,97 @@ impl Metrics {
                 ("{op=\"ping\"}", get(&self.pings)),
             ],
         );
-        metric(
+        out.metric(
             "perfcache_get_hits_total",
             "counter",
             "GET requests that found a value.",
             &[("", get(&self.hits))],
         );
-        metric(
-            "perfcache_memory_bytes",
-            "gauge",
-            "Accounted bytes of stored entries.",
-            &[("", store.accounted())],
-        );
-        metric(
-            "perfcache_memory_limit_bytes",
-            "gauge",
-            "Configured memory limit.",
-            &[("", store.limit())],
-        );
-        metric(
-            "perfcache_entries",
-            "gauge",
-            "Stored entries.",
-            &[("", store.len() as u64)],
-        );
-        metric(
-            "perfcache_evictions_total",
-            "counter",
-            "Entries evicted to stay under the memory limit.",
-            &[("", store.evictions())],
-        );
-        metric(
-            "perfcache_admission_rejections_total",
-            "counter",
-            "Writes the eviction policy refused.",
-            &[("", store.rejections())],
-        );
-        metric(
+    }
+
+    fn refusal_metrics(&self, out: &mut Exposition, draining: bool) {
+        let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        out.metric(
             "perfcache_value_too_large_total",
             "counter",
             "Writes refused for value size.",
             &[("", get(&self.values_too_large))],
         );
-        metric(
+        out.metric(
             "perfcache_frame_errors_total",
             "counter",
             "Connections closed for bad frames.",
             &[("", get(&self.frame_errors))],
         );
-        metric(
+        out.metric(
             "perfcache_version_refusals_total",
             "counter",
             "Unsupported protocol versions refused.",
             &[("", get(&self.version_refusals))],
         );
-        metric(
+        out.metric(
             "perfcache_invalidations_sent_total",
             "counter",
             "Invalidations written to clients.",
             &[("", get(&self.invalidations_sent))],
         );
-        metric(
+        out.metric(
             "perfcache_resets_sent_total",
             "counter",
             "Resets sent to slow subscribers.",
             &[("", get(&self.resets_sent))],
         );
-        metric(
+        out.metric(
             "perfcache_draining",
             "gauge",
             "1 while shutting down.",
             &[("", u64::from(draining))],
         );
-        out
     }
+}
+
+/// Prometheus text exposition being written.
+#[derive(Debug, Default)]
+struct Exposition(String);
+
+impl Exposition {
+    fn metric(&mut self, name: &str, kind: &str, help: &str, samples: &[(&str, u64)]) {
+        let _ = writeln!(self.0, "# HELP {name} {help}\n# TYPE {name} {kind}");
+        for (labels, value) in samples {
+            let _ = writeln!(self.0, "{name}{labels} {value}");
+        }
+    }
+}
+
+fn store_metrics(out: &mut Exposition, store: &Store) {
+    out.metric(
+        "perfcache_memory_bytes",
+        "gauge",
+        "Accounted bytes of stored entries.",
+        &[("", store.accounted())],
+    );
+    out.metric(
+        "perfcache_memory_limit_bytes",
+        "gauge",
+        "Configured memory limit.",
+        &[("", store.limit())],
+    );
+    out.metric(
+        "perfcache_entries",
+        "gauge",
+        "Stored entries.",
+        &[("", store.len() as u64)],
+    );
+    out.metric(
+        "perfcache_evictions_total",
+        "counter",
+        "Entries evicted to stay under the memory limit.",
+        &[("", store.evictions())],
+    );
+    out.metric(
+        "perfcache_admission_rejections_total",
+        "counter",
+        "Writes the eviction policy refused.",
+        &[("", store.rejections())],
+    );
 }

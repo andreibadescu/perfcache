@@ -333,7 +333,6 @@ pub struct Decoded {
 ///
 /// Fails on an oversized or undersized length, an unknown opcode or a payload
 /// that does not match its opcode.
-#[expect(clippy::too_many_lines, reason = "split in the lean-refactor change")]
 pub fn decode(input: &[u8], max_frame: u32) -> Result<Option<Decoded>, DecodeError> {
     let Some(length) = input.get(..LENGTH_FIELD) else {
         return Ok(None);
@@ -359,7 +358,17 @@ pub fn decode(input: &[u8], max_frame: u32) -> Result<Option<Decoded>, DecodeErr
         return Err(r.malformed("flags must be 0"));
     }
     let request_id = r.u32()?;
-    let frame = match op {
+    let frame = payload(op, &mut r)?;
+    Ok(Some(Decoded {
+        request_id,
+        frame,
+        len: total,
+    }))
+}
+
+/// Decodes the payload of a frame with opcode `op`, after its header.
+fn payload(op: u8, r: &mut Reader<'_>) -> Result<Frame, DecodeError> {
+    Ok(match op {
         opcode::HELLO => {
             let version = r.u16()?;
             let wants_invalidations = r.bool()?;
@@ -435,12 +444,7 @@ pub fn decode(input: &[u8], max_frame: u32) -> Result<Option<Decoded>, DecodeErr
             Frame::Invalidate { entries }
         }
         other => return Err(DecodeError::UnknownOpcode(other)),
-    };
-    Ok(Some(Decoded {
-        request_id,
-        frame,
-        len: total,
-    }))
+    })
 }
 
 struct Reader<'a> {

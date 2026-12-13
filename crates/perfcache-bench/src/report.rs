@@ -42,8 +42,21 @@ fn column(rows: &[Value], key: &str) -> Vec<f64> {
 
 /// Reads every result in `dir` and renders the report. Returns the report and the
 /// number of failed runs.
-#[expect(clippy::too_many_lines, reason = "split in the lean-refactor change")]
 pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>> {
+    let (env, results) = load(dir)?;
+    let failures: Vec<&Value> = results.iter().filter(|r| failure(r).is_some()).collect();
+    let mut out = String::from("# perfcache benchmark report\n\n");
+    out.push_str("Numbers compare systems on one machine under equal limits. They are not absolute figures.\n\n");
+    environment(&mut out, &env);
+    latency(&mut out, &results);
+    stampede(&mut out, &results);
+    efficiency(&mut out, &results);
+    failed_targets(&mut out, &failures);
+    Ok((out, failures.len()))
+}
+
+/// Reads `env.json` and every result in `dir`, sorted by target.
+fn load(dir: &Path) -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
     let mut results: Vec<Value> = Vec::new();
     let mut env = Value::Null;
     let mut paths: Vec<_> = std::fs::read_dir(dir)?
@@ -63,17 +76,23 @@ pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::
         }
     }
     results.sort_by_key(order);
-    // Reasons quote container logs, whose "service | line" prefix would split a table cell.
-    let failed = |r: &Value| {
-        r.get("failed")
-            .and_then(Value::as_str)
-            .map(|reason| reason.replace('|', "/"))
-    };
-    let failures: Vec<&Value> = results.iter().filter(|r| failed(r).is_some()).collect();
-    let suite = |name: &'static str| results.iter().filter(move |r| text(r, "suite") == name);
+    Ok((env, results))
+}
 
-    let mut out = String::from("# perfcache benchmark report\n\n");
-    out.push_str("Numbers compare systems on one machine under equal limits. They are not absolute figures.\n\n");
+/// A failed result's reason. Reasons quote container logs, whose "service | line"
+/// prefix would split a table cell.
+fn failure(result: &Value) -> Option<String> {
+    result
+        .get("failed")
+        .and_then(Value::as_str)
+        .map(|reason| reason.replace('|', "/"))
+}
+
+fn of_suite<'a>(results: &'a [Value], name: &'a str) -> impl Iterator<Item = &'a Value> {
+    results.iter().filter(move |r| text(r, "suite") == name)
+}
+
+fn environment(out: &mut String, env: &Value) {
     out.push_str("## Environment\n\n| Item | Value |\n| --- | --- |\n");
     if let Some(items) = env.as_object() {
         for (key, value) in items {
@@ -83,9 +102,11 @@ pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::
             let _ = writeln!(out, "| {key} | {} |", value.replace('|', "/"));
         }
     }
+}
 
+fn latency(out: &mut String, results: &[Value]) {
     out.push_str("\n## Read latency, open loop\n\n");
-    if let Some(first) = suite("latency").find_map(|r| r.get("latency")) {
+    if let Some(first) = of_suite(results, "latency").find_map(|r| r.get("latency")) {
         let repeats = first
             .get("repeats")
             .and_then(Value::as_array)
@@ -105,9 +126,9 @@ pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::
         );
     }
     out.push_str("| Target | p50 µs | p99 µs | p999 µs | Throughput req/s | p99 spread µs | Reads in process | Read misses | Errors | Start lag p999 µs | Harness floor p50 / p99 µs |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
-    for r in suite("latency") {
+    for r in of_suite(results, "latency") {
         let rows = r.pointer("/latency/repeats").and_then(Value::as_array);
-        match (rows, failed(r)) {
+        match (rows, failure(r)) {
             (Some(rows), None) => {
                 let (low, high) = spread(&column(rows, "p99_us"));
                 let sum = |key| column(rows, key).iter().sum::<f64>();
@@ -137,14 +158,16 @@ pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::
             }
         }
     }
+}
 
+fn stampede(out: &mut String, results: &[Value]) {
     out.push_str("\n## Stampede: data source calls\n\n");
     out.push_str("1,000 readers read one hot key from 100 ms before its 1 s TTL ends until 500 ms after. The simulated data source takes 2 ms per load. perfcache runs 4 application instances with `get_or_load`; the others use plain cache-aside.\n\n");
     out.push_str(
         "| Target | Method | Calls per expiry, median | Range |\n| --- | --- | --- | --- |\n",
     );
-    for r in suite("stampede") {
-        match (r.get("stampede"), failed(r)) {
+    for r in of_suite(results, "stampede") {
+        match (r.get("stampede"), failure(r)) {
             (Some(s), None) => {
                 let calls: Vec<f64> = s
                     .get("calls")
@@ -169,9 +192,11 @@ pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::
             }
         }
     }
+}
 
+fn efficiency(out: &mut String, results: &[Value]) {
     out.push_str("\n## Hit rate per MB\n\n");
-    let split = suite("efficiency")
+    let split = of_suite(results, "efficiency")
         .find_map(|r| r.pointer("/efficiency/l1_share").and_then(Value::as_u64))
         .map_or_else(
             || "perfcache splits it between 4 application L1 caches and an L2.".to_owned(),
@@ -194,7 +219,7 @@ pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::
         A target that used less than 90% of its limit never had to evict, so its row measures footprint, not eviction, and is marked. \
         Refused writes are writes a full target rejected with an out-of-memory error instead of evicting; cache-aside treats them as not stored.\n\n");
     out.push_str("| Limit MiB | Target | Hit rate | Ceiling | Used MiB | Refused writes | Hit rate per configured MiB | Hit rate per used MiB |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n");
-    let mut efficiency: Vec<&Value> = suite("efficiency").collect();
+    let mut efficiency: Vec<&Value> = of_suite(results, "efficiency").collect();
     efficiency.sort_by_key(|r| {
         (
             r.pointer("/efficiency/limit_mib")
@@ -204,7 +229,7 @@ pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::
         )
     });
     for r in efficiency {
-        match (r.get("efficiency"), failed(r)) {
+        match (r.get("efficiency"), failure(r)) {
             (Some(e), None) => {
                 let rate = num(e, "hits") / num(e, "requests").max(1.0);
                 let used = num(e, "memory_used_bytes") / f64::from(1 << 20);
@@ -236,21 +261,22 @@ pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::
             }
         }
     }
+}
 
+fn failed_targets(out: &mut String, failures: &[&Value]) {
     out.push_str("\n## Failed targets\n\n");
     if failures.is_empty() {
         out.push_str("None.\n");
     }
-    for r in &failures {
+    for r in failures {
         let _ = writeln!(
             out,
             "- {} ({}): {}",
             text(r, "target"),
             text(r, "suite"),
-            failed(r).unwrap_or_default()
+            failure(r).unwrap_or_default()
         );
     }
-    Ok((out, failures.len()))
 }
 
 #[cfg(test)]
