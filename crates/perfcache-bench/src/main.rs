@@ -1,6 +1,11 @@
 //! `perfcache-bench`: run one suite against one target, record a failure, or
 //! render the report. `scripts/bench` drives it inside the benchmark network.
 
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "statistics convert counts to f64; the counts stay far below 2^52"
+)]
+
 mod report;
 mod resp;
 mod suites;

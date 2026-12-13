@@ -52,7 +52,7 @@ fn entries_without_ttl_never_expire() {
     let clock = Arc::new(ManualClock::new());
     let cache = cache(&clock);
     cache.insert("k".into(), b"v".to_vec());
-    clock.advance(Duration::from_secs(10 * 365 * 24 * 3600));
+    clock.advance(Duration::from_hours(87600));
     assert_eq!(cache.get("k"), Some(b"v".to_vec()));
 }
 

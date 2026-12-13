@@ -1,4 +1,8 @@
 //! Scenarios for bounded memory and frequency-aware eviction.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers fail the test on any setup error"
+)]
 
 use std::collections::HashMap;
 use std::sync::Barrier;
@@ -30,7 +34,7 @@ fn capacity_is_never_exceeded() {
     let target = 10 * capacity / WRITERS;
     let done = AtomicBool::new(false);
     let samples = AtomicU64::new(0);
-    let start = Barrier::new(WRITERS as usize + READERS + 1);
+    let start = Barrier::new(usize::try_from(WRITERS).unwrap() + READERS + 1);
 
     let last_written: Vec<HashMap<u64, Vec<u8>>> = thread::scope(|s| {
         s.spawn(|| {

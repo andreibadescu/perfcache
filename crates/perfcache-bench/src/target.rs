@@ -9,9 +9,9 @@ use perfcache::{Client, ClientConfig};
 use crate::resp::{Reply, Resp};
 
 /// Simulated application instances for perfcache, each with its own L1.
-pub const INSTANCES: usize = 4;
+pub(crate) const INSTANCES: usize = 4;
 
-pub enum Target {
+pub(crate) enum Target {
     /// perfcache: several clients, each an application instance with an L1.
     Perfcache {
         clients: Vec<Client>,
@@ -21,12 +21,12 @@ pub enum Target {
     Resp { connections: Vec<Resp> },
 }
 
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 impl Target {
     /// Connects to `name` at `host`. `l1_bytes` sizes each perfcache L1 and `ttl`
     /// is perfcache's client TTL.
-    pub async fn connect(
+    pub(crate) async fn connect(
         name: &str,
         host: &str,
         l1_bytes: u64,
@@ -61,14 +61,18 @@ impl Target {
 
     /// Whether `key` is answered in process, without the network: perfcache's
     /// synchronous L1 lookup. The RESP targets have no in-process cache.
-    pub fn cached(&self, instance: usize, key: &[u8]) -> bool {
+    pub(crate) fn cached(&self, instance: usize, key: &[u8]) -> bool {
         match self {
             Self::Perfcache { clients, .. } => clients[instance % INSTANCES].cached(key).is_some(),
             Self::Resp { .. } => false,
         }
     }
 
-    pub async fn get(&self, instance: usize, key: &[u8]) -> Result<Option<Vec<u8>>, BoxError> {
+    pub(crate) async fn get(
+        &self,
+        instance: usize,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>, BoxError> {
         match self {
             Self::Perfcache { clients, .. } => Ok(clients[instance % INSTANCES]
                 .get(key)
@@ -85,7 +89,7 @@ impl Target {
         }
     }
 
-    pub async fn set(
+    pub(crate) async fn set(
         &self,
         instance: usize,
         key: &[u8],
@@ -119,7 +123,7 @@ impl Target {
 
     /// Reads a key, loading it from a simulated data source on a miss: perfcache
     /// with `get_or_load`, the others with plain cache-aside. Counts loads in `calls`.
-    pub async fn read_through(
+    pub(crate) async fn read_through(
         &self,
         instance: usize,
         key: &[u8],
@@ -147,7 +151,7 @@ impl Target {
 
     /// Bytes of cache memory in use as the target reports it. perfcache counts every
     /// instance's L1 plus the server's accounted L2.
-    pub async fn memory_used(&self) -> Result<u64, BoxError> {
+    pub(crate) async fn memory_used(&self) -> Result<u64, BoxError> {
         match self {
             Self::Perfcache {
                 clients,

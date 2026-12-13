@@ -52,7 +52,7 @@ mod tests {
     fn keeps_the_original_error() {
         let error = LoadError::new(std::io::Error::other("database down"));
         assert_eq!(error.to_string(), "loader failed: database down");
-        assert_eq!(error.clone().inner().to_string(), "database down");
+        assert_eq!(error.inner().to_string(), "database down");
         assert!(error.source().is_some());
     }
 }

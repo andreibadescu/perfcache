@@ -11,13 +11,13 @@ use tokio::task::JoinSet;
 use crate::target::{BoxError, INSTANCES, Target};
 use crate::workload::{Rng, Zipf, key_name, value};
 
-pub const ZIPF_S: f64 = 0.99;
-pub const READ_RATIO: f64 = 0.95;
+pub(crate) const ZIPF_S: f64 = 0.99;
+pub(crate) const READ_RATIO: f64 = 0.95;
 /// Requests in flight before the open-loop generator declares the target saturated.
 const MAX_IN_FLIGHT: usize = 50_000;
 
 #[derive(Debug, Clone)]
-pub struct LatencyRepeat {
+pub(crate) struct LatencyRepeat {
     pub p50_us: f64,
     pub p99_us: f64,
     pub p999_us: f64,
@@ -38,7 +38,7 @@ pub struct LatencyRepeat {
 }
 
 #[derive(Debug, Clone)]
-pub struct LatencyResult {
+pub(crate) struct LatencyResult {
     pub keys: u64,
     pub rate: f64,
     pub duration_s: f64,
@@ -46,7 +46,7 @@ pub struct LatencyResult {
 }
 
 #[derive(Debug, Clone)]
-pub struct StampedeResult {
+pub(crate) struct StampedeResult {
     pub readers: usize,
     pub load_ms: u64,
     pub ttl_ms: u64,
@@ -55,7 +55,7 @@ pub struct StampedeResult {
 }
 
 #[derive(Debug, Clone)]
-pub struct EfficiencyResult {
+pub(crate) struct EfficiencyResult {
     pub limit_mib: u64,
     pub keys: u64,
     pub requests: u64,
@@ -68,7 +68,7 @@ pub struct EfficiencyResult {
     pub memory_used_bytes: u64,
 }
 
-pub struct LatencyOptions {
+pub(crate) struct LatencyOptions {
     pub keys: u64,
     pub rate: f64,
     pub duration: Duration,
@@ -77,7 +77,7 @@ pub struct LatencyOptions {
 
 /// Open-loop read latency: requests start on a fixed schedule and latency runs from
 /// the scheduled start, so time spent queued behind a slow target is counted.
-pub async fn latency(
+pub(crate) async fn latency(
     target: Arc<Target>,
     options: &LatencyOptions,
 ) -> Result<LatencyResult, BoxError> {
@@ -114,7 +114,12 @@ async fn preload(target: &Arc<Target>, keys: u64) -> Result<(), BoxError> {
         let target = target.clone();
         tasks.spawn(async move {
             target
-                .set(key as usize, &key_name(key), value(key, 0), None)
+                .set(
+                    usize::try_from(key % INSTANCES as u64).expect("below INSTANCES"),
+                    &key_name(key),
+                    value(key, 0),
+                    None,
+                )
                 .await
         });
     }
@@ -136,6 +141,7 @@ struct Recorder {
 /// Every this many requests, the generator also measures the cost of starting a task.
 const FLOOR_SAMPLE: u64 = 100;
 
+#[expect(clippy::too_many_lines, reason = "split in the lean-refactor change")]
 async fn phase(
     target: &Arc<Target>,
     zipf: &Arc<Zipf>,
@@ -184,7 +190,7 @@ async fn phase(
                 // and they wake 15 ms early to spin the rest.
                 let left = due - now;
                 if left > Duration::from_millis(20) {
-                    std::thread::sleep(left - Duration::from_millis(15));
+                    std::thread::sleep(left.saturating_sub(Duration::from_millis(15)));
                 } else {
                     std::hint::spin_loop();
                 }
@@ -202,7 +208,7 @@ async fn phase(
             }
             let key = zipf.key(rng.unit());
             let read = rng.unit() < READ_RATIO;
-            let instance = (sent % INSTANCES as u64) as usize;
+            let instance = usize::try_from(sent % INSTANCES as u64).expect("below INSTANCES");
             if sent.is_multiple_of(FLOOR_SAMPLE) {
                 let (recorder, counter) = (recorder_for_generator.clone(), counter.clone());
                 counter.fetch_add(1, Ordering::AcqRel);
@@ -303,7 +309,7 @@ async fn phase(
 
 /// 1,000 readers read one hot key across its expiry. perfcache uses `get_or_load`,
 /// the others plain cache-aside. Counts calls to the simulated data source.
-pub async fn stampede(
+pub(crate) async fn stampede(
     target: Arc<Target>,
     readers: usize,
     repeats: usize,
@@ -318,7 +324,8 @@ pub async fn stampede(
         for instance in 0..INSTANCES {
             target.get(instance, &key).await?;
         }
-        tokio::time::sleep_until((seeded + ttl - Duration::from_millis(100)).into()).await;
+        tokio::time::sleep_until((seeded + ttl.saturating_sub(Duration::from_millis(100))).into())
+            .await;
         let stop = seeded + ttl + Duration::from_millis(500);
         let counted = Arc::new(AtomicUsize::new(0));
         let mut tasks = JoinSet::new();
@@ -355,7 +362,7 @@ pub async fn stampede(
 
 /// Replays a Zipf key trace with cache-aside at one memory limit: warm up, then
 /// count hits. A hit is any read answered by the cache, L1 or L2 for perfcache.
-pub async fn efficiency(
+pub(crate) async fn efficiency(
     target: Arc<Target>,
     keys: u64,
     limit_mib: u64,
@@ -423,16 +430,14 @@ async fn replay(
     let mut tasks = JoinSet::new();
     for worker in 0..REPLAY_WORKERS {
         let (target, zipf) = (target.clone(), zipf.clone());
+        let instance = usize::try_from(worker).expect("fewer workers than usize::MAX");
         tasks.spawn(async move {
             let (mut hits, mut refused) = (0, 0);
             for key in trace(&zipf, requests, seed, worker) {
                 let name = key_name(key);
-                if target.get(worker as usize, &name).await?.is_some() {
+                if target.get(instance, &name).await?.is_some() {
                     hits += 1;
-                } else if let Err(e) = target
-                    .set(worker as usize, &name, value(key, 0), None)
-                    .await
-                {
+                } else if let Err(e) = target.set(instance, &name, value(key, 0), None).await {
                     if !out_of_memory(&e) {
                         return Err(e);
                     }
@@ -454,7 +459,7 @@ async fn replay(
 impl LatencyResult {
     /// A run with failed requests did not measure the target, for example because it
     /// was lost mid-run. It must be reported as failed, not as a latency.
-    pub fn check_errors(&self) -> Result<(), String> {
+    pub(crate) fn check_errors(&self) -> Result<(), String> {
         let errors: u64 = self.repeats.iter().map(|r| r.errors).sum();
         if errors == 0 {
             return Ok(());
@@ -470,7 +475,7 @@ impl LatencyResult {
         ))
     }
 
-    pub fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         let repeats: Vec<Value> = self
             .repeats
             .iter()
@@ -488,13 +493,13 @@ impl LatencyResult {
 }
 
 impl StampedeResult {
-    pub fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({ "readers": self.readers, "load_ms": self.load_ms, "ttl_ms": self.ttl_ms, "method": self.method, "calls": self.calls })
     }
 }
 
 impl EfficiencyResult {
-    pub fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
             "limit_mib": self.limit_mib, "keys": self.keys, "requests": self.requests,
             "hits": self.hits, "ceiling_hits": self.ceiling_hits, "refused_writes": self.refused_writes,

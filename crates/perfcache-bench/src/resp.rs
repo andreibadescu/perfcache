@@ -12,23 +12,23 @@ use tokio::sync::{mpsc, oneshot};
 use crate::target::BoxError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reply {
+pub(crate) enum Reply {
     Nil,
     Simple(String),
     Integer(i64),
     Bulk(Vec<u8>),
-    Array(Vec<Reply>),
+    Array(Vec<Self>),
 }
 
 type Waiter = oneshot::Sender<Result<Reply, String>>;
 
 #[derive(Clone)]
-pub struct Resp {
+pub(crate) struct Resp {
     requests: mpsc::UnboundedSender<(Vec<u8>, Waiter)>,
 }
 
 impl Resp {
-    pub async fn connect(addr: &str) -> Result<Self, BoxError> {
+    pub(crate) async fn connect(addr: &str) -> Result<Self, BoxError> {
         let stream = TcpStream::connect(addr).await?;
         stream.set_nodelay(true)?;
         let (mut reader, mut writer) = stream.into_split();
@@ -60,8 +60,8 @@ impl Resp {
                     match parse(&buffer) {
                         Ok(Some((reply, used))) => {
                             buffer.drain(..used);
-                            if let Some(waiter) = pending.lock().expect("pending lock").pop_front()
-                            {
+                            let waiter = pending.lock().expect("pending lock").pop_front();
+                            if let Some(waiter) = waiter {
                                 let _ = waiter.send(reply);
                             }
                         }
@@ -85,7 +85,7 @@ impl Resp {
     }
 
     /// Sends one command and waits for its reply. A server error is an `Err`.
-    pub async fn command(&self, args: &[&[u8]]) -> Result<Reply, BoxError> {
+    pub(crate) async fn command(&self, args: &[&[u8]]) -> Result<Reply, BoxError> {
         let (waiter, reply) = oneshot::channel();
         self.requests
             .send((encode(args), waiter))
@@ -122,11 +122,10 @@ fn parse(input: &[u8]) -> Result<Option<(Result<Reply, String>, usize)>, String>
         Some(b'-') => Ok(Some((Err(line.to_owned()), after))),
         Some(b':') => Ok(Some((Ok(Reply::Integer(number()?)), after))),
         Some(b'$') => {
-            let len = number()?;
-            if len < 0 {
+            // A negative length is RESP's nil.
+            let Ok(len) = usize::try_from(number()?) else {
                 return Ok(Some((Ok(Reply::Nil), after)));
-            }
-            let len = len as usize;
+            };
             if input.len() < after + len + 2 {
                 return Ok(None);
             }

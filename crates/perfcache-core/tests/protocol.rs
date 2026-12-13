@@ -3,6 +3,10 @@
 //! The fuzz target runs on stable Rust: it feeds random bytes, and valid frames
 //! with random mutations, to the decoder. Decoding must never panic, and anything
 //! that decodes must encode back to exactly the bytes consumed.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers fail the test on any setup error"
+)]
 
 use perfcache_core::protocol::{
     DEFAULT_MAX_FRAME, Decoded, ErrorCode, Frame, MAX_KEY_LEN, Reply, Status, Welcome, decode,
@@ -132,7 +136,7 @@ proptest! {
     #[test]
     fn fuzz_random_bytes(input in prop::collection::vec(any::<u8>(), 0..64), opcode in prop::sample::select(vec![1u8, 2, 3, 4, 5, 0x80, 0x81, 0x82, 0x83, 0x84, 0x7F])) {
         // Random bodies behind a consistent length field and a real opcode reach the payload parsers.
-        let mut framed = ((input.len() + 6) as u32).to_le_bytes().to_vec();
+        let mut framed = u32::try_from(input.len() + 6).unwrap().to_le_bytes().to_vec();
         framed.push(opcode);
         framed.extend_from_slice(&input);
         check_canonical(&framed);

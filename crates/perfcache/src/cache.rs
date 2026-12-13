@@ -33,6 +33,17 @@ pub struct CacheBuilder<K, V, S = RandomState> {
     types: PhantomData<fn() -> (K, V)>,
 }
 
+impl<K, V, S> fmt::Debug for CacheBuilder<K, V, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CacheBuilder")
+            .field("capacity", &self.capacity)
+            .field("time_to_live", &self.time_to_live)
+            .field("refresh_after", &self.refresh_after)
+            .field("shards", &self.shards)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<K, V> CacheBuilder<K, V> {
     /// Starts a cache that holds at most `capacity` bytes of entry weight.
     #[must_use]
@@ -467,11 +478,13 @@ impl<K, V, S> Cache<K, V, S> {
     }
 
     /// Returns the configured capacity in bytes.
+    #[must_use]
     pub fn capacity(&self) -> u64 {
         self.inner.capacity
     }
 
     /// Returns the number of shards.
+    #[must_use]
     pub fn shard_count(&self) -> usize {
         self.inner.shards.len()
     }
@@ -577,7 +590,7 @@ mod tests {
         // The shard's own table and sketch take part of the capacity too.
         let cache = cache(8 * 1024);
         let small = vec![0; 10];
-        assert!(cache.insert(1, small.clone()));
+        assert!(cache.insert(1, small));
         let heavy = vec![0; 8 * 1024];
         assert!(!cache.insert(2, heavy.clone()));
         assert!(!cache.insert(1, heavy));
@@ -626,7 +639,7 @@ mod tests {
             1,
             "a requested count is capped at 64 KiB per shard"
         );
-        let total: u64 = cache.inner.shards.iter().map(|s| s.budget()).sum();
+        let total: u64 = cache.inner.shards.iter().map(Shard::budget).sum();
         assert_eq!(total, 10_000);
     }
 

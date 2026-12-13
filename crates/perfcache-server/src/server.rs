@@ -172,16 +172,19 @@ impl Server {
     }
 
     /// Returns the client address.
+    #[must_use]
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
 
     /// Returns the health and metrics address.
+    #[must_use]
     pub fn http_addr(&self) -> SocketAddr {
         self.http_addr
     }
 
     /// Returns the shared state.
+    #[must_use]
     pub fn state(&self) -> &Arc<State> {
         &self.state
     }
@@ -307,7 +310,7 @@ async fn connection(
         connection.read_loop(reader, shutdown).await;
         // Dropping the connection closes the reply queue, which lets the writer finish.
     };
-    let (_, written) = tokio::join!(read, write);
+    let ((), written) = tokio::join!(read, write);
     if let Err(e) = written {
         log("debug", &format!("connection {peer}: write failed: {e}"));
     }

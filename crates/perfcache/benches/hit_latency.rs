@@ -6,6 +6,13 @@
 //!
 //! Run in the development VM: `cargo bench -p perfcache --bench hit_latency`.
 //! Set `READERS` (default 8) and `OPS` (timed reads per reader, default 1,000,000).
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::unwrap_used,
+    reason = "a benchmark program: statistics convert counts to f64 and back, and setup errors abort it"
+)]
 
 use std::hint::black_box;
 use std::sync::{Arc, Barrier};

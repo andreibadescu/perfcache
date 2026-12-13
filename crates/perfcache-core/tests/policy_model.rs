@@ -1,4 +1,8 @@
 //! Property tests: the linked-list policy matches a simple reference model.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers fail the test on any setup error"
+)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
 

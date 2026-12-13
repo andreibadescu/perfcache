@@ -41,6 +41,7 @@ impl Metrics {
     }
 
     /// Renders every metric in the Prometheus text format.
+    #[expect(clippy::too_many_lines, reason = "split in the lean-refactor change")]
     pub fn render(&self, store: &Store, draining: bool) -> String {
         let mut out = String::new();
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);

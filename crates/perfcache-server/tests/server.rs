@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -147,12 +147,12 @@ async fn pipelined_requests_are_all_answered() {
         perfcache_core::protocol::encode(id, &frame, &mut stream).unwrap();
     }
     client.send_bytes(&stream).await;
-    let mut seen = HashMap::new();
+    let mut seen = HashSet::new();
     while seen.len() < 10_000 {
         let decoded = client.recv().await.expect("reply");
         let reply = reply(decoded.frame);
         assert!(
-            seen.insert(decoded.request_id, ()).is_none(),
+            seen.insert(decoded.request_id),
             "duplicate reply for {}",
             decoded.request_id
         );

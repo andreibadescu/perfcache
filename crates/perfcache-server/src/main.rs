@@ -37,15 +37,12 @@ fn main() -> ExitCode {
 }
 
 async fn run(config: Config) -> ExitCode {
-    let (mut terminate, mut interrupt) = match (
+    let (Ok(mut terminate), Ok(mut interrupt)) = (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
-    ) {
-        (Ok(t), Ok(i)) => (t, i),
-        _ => {
-            log("error", "cannot install signal handlers");
-            return ExitCode::FAILURE;
-        }
+    ) else {
+        log("error", "cannot install signal handlers");
+        return ExitCode::FAILURE;
     };
     let server = match Server::start(config).await {
         Ok(server) => server,

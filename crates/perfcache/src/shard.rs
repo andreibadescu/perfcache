@@ -383,6 +383,10 @@ impl<K, V> Shard<K, V> {
         self.drain_reads(&mut policy);
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "read records keep the hash's low 32 bits"
+    )]
     fn drain_reads(&self, policy: &mut Policy) {
         self.reads.drain(|node, check| {
             // The low hash bits catch an id that was freed and reused by another key.

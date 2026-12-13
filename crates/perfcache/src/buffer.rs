@@ -58,8 +58,11 @@ fn encode(node: NodeId, hash: u64) -> u64 {
     ((u64::from(node) + 1) << 32) | (hash & 0xFFFF_FFFF)
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "both halves fit in 32 bits by construction"
+)]
 fn decode(record: u64) -> (NodeId, u32) {
-    // Both halves fit in 32 bits by construction.
     (((record >> 32) - 1) as NodeId, record as u32)
 }
 
@@ -82,13 +85,13 @@ mod tests {
             drained(&buffer),
             vec![(0, 0xCCCC_DDDD), (NodeId::MAX - 1, 7)]
         );
-        assert!(drained(&buffer).is_empty());
+        assert_eq!(drained(&buffer), [] as [(u32, u32); 0]);
     }
 
     #[test]
     fn reports_full_and_drops_overflow() {
         let buffer = ReadBuffer::new(READ_BUFFER_SIZE);
-        let full: Vec<bool> = (0..READ_BUFFER_SIZE as NodeId + 10)
+        let full: Vec<bool> = (0..NodeId::try_from(READ_BUFFER_SIZE).unwrap() + 10)
             .map(|n| buffer.push(n, 1))
             .collect();
         assert!(!full[READ_BUFFER_SIZE - 2]);
@@ -96,7 +99,10 @@ mod tests {
         assert!(full[READ_BUFFER_SIZE + 5]);
         let records = drained(&buffer);
         assert_eq!(records.len(), READ_BUFFER_SIZE);
-        assert_eq!(records.last(), Some(&(READ_BUFFER_SIZE as NodeId - 1, 1)));
+        assert_eq!(
+            records.last(),
+            Some(&(NodeId::try_from(READ_BUFFER_SIZE).unwrap() - 1, 1))
+        );
         assert!(!buffer.push(5, 1));
     }
 }

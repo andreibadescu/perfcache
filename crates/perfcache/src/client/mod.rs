@@ -129,12 +129,6 @@ struct Counters {
     reconnects: AtomicU64,
 }
 
-impl Counters {
-    fn inc(&self, counter: &AtomicU64) {
-        counter.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
 #[derive(Debug)]
 struct Inner {
     l1: L1,
@@ -208,11 +202,11 @@ impl Client {
     /// Fails if the key is not in L1 and L2 cannot answer.
     pub async fn get(&self, key: &[u8]) -> Result<Option<Arc<[u8]>>, ClientError> {
         let inner = &self.inner;
-        inner.metrics.inc(&inner.metrics.lookups);
+        inner.metrics.lookups.fetch_add(1, Ordering::Relaxed);
         if let Some(cached) = inner.l1.get(key) {
             return Ok(Some(cached.value));
         }
-        inner.metrics.inc(&inner.metrics.l1_misses);
+        inner.metrics.l1_misses.fetch_add(1, Ordering::Relaxed);
         Ok(self.fetch(Arc::from(key)).await?.map(|found| found.value))
     }
 
@@ -236,7 +230,7 @@ impl Client {
         T: Into<Arc<[u8]>>,
         E: Into<Box<dyn Error + Send + Sync>> + 'static,
     {
-        self.inner.metrics.inc(&self.inner.metrics.lookups);
+        self.inner.metrics.lookups.fetch_add(1, Ordering::Relaxed);
         let client = self.clone();
         let load = move |key: Arc<[u8]>| async move {
             client.load_through(key, load).await.map(Loaded::Skip)
@@ -334,25 +328,23 @@ impl Client {
     async fn fetch(&self, key: Arc<[u8]>) -> Result<Option<Versioned>, ClientError> {
         let inner = &self.inner;
         let registration = Registration::begin(&inner.coherence, &inner.l1, &key);
-        match self.call(&Frame::Get { key: key.to_vec() }).await? {
-            Reply {
-                status: Status::Ok,
+        if let Reply {
+            status: Status::Ok,
+            version,
+            ttl_ms,
+            value,
+        } = self.call(&Frame::Get { key: key.to_vec() }).await?
+        {
+            inner.metrics.l2_hits.fetch_add(1, Ordering::Relaxed);
+            let found = Versioned {
+                value: Arc::from(value),
                 version,
-                ttl_ms,
-                value,
-            } => {
-                inner.metrics.inc(&inner.metrics.l2_hits);
-                let found = Versioned {
-                    value: Arc::from(value),
-                    version,
-                };
-                registration.finish(Some((&found, self.l1_ttl(ttl_ms))));
-                Ok(Some(found))
-            }
-            _ => {
-                inner.metrics.inc(&inner.metrics.l2_misses);
-                Ok(None)
-            }
+            };
+            registration.finish(Some((&found, self.l1_ttl(ttl_ms))));
+            Ok(Some(found))
+        } else {
+            inner.metrics.l2_misses.fetch_add(1, Ordering::Relaxed);
+            Ok(None)
         }
     }
 
@@ -368,30 +360,28 @@ impl Client {
         E: Into<Box<dyn Error + Send + Sync>>,
     {
         let inner = &self.inner;
-        inner.metrics.inc(&inner.metrics.l1_misses);
+        inner.metrics.l1_misses.fetch_add(1, Ordering::Relaxed);
         if let Ok(Some(found)) = self.fetch(key.clone()).await {
             return Ok(found);
         }
         // Registered before the loader runs, so an invalidation during it is seen.
         let registration = Registration::begin(&inner.coherence, &inner.l1, &key);
-        inner.metrics.inc(&inner.metrics.loader_calls);
+        inner.metrics.loader_calls.fetch_add(1, Ordering::Relaxed);
         let loaded: Arc<[u8]> = load(key.clone()).await.map_err(LoadError::new)?.into();
         let ttl = inner.config.time_to_live;
-        match self.write(key, loaded.clone(), ttl).await {
-            // The write cached the value with its version.
-            Ok(version) => Ok(Versioned {
+        // A successful write caches the value with its version.
+        if let Ok(version) = self.write(key, loaded.clone(), ttl).await {
+            return Ok(Versioned {
                 value: loaded,
                 version,
-            }),
-            Err(_) => {
-                let local = Versioned {
-                    value: loaded,
-                    version: 0,
-                };
-                registration.finish(Some((&local, ttl)));
-                Ok(local)
-            }
+            });
         }
+        let local = Versioned {
+            value: loaded,
+            version: 0,
+        };
+        registration.finish(Some((&local, ttl)));
+        Ok(local)
     }
 
     async fn write(
@@ -437,7 +427,7 @@ impl Client {
             Err(error) => Err(error),
         };
         if result.is_err() {
-            inner.metrics.inc(&inner.metrics.l2_errors);
+            inner.metrics.l2_errors.fetch_add(1, Ordering::Relaxed);
         }
         result
     }

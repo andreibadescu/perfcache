@@ -474,7 +474,7 @@ mod tests {
     fn accounted_size_stays_under_the_limit() {
         for (limit, shards) in [(4u64 << 20, 4), (64 << 20, 16)] {
             let store = Store::new(limit, shards);
-            let writes = (limit / 550 * 25) as u32;
+            let writes = u32::try_from(limit / 550 * 25).unwrap();
             for i in 0..writes {
                 let value = vec![0u8; 100 + (i as usize * 7919) % 900];
                 store.set(&i.to_le_bytes(), &value, 0);
@@ -496,7 +496,7 @@ mod tests {
         let limit = 8 << 20;
         let store = Store::new(limit, 8);
         let value = vec![0u8; 500];
-        let per_limit = (limit / 500) as u32;
+        let per_limit = u32::try_from(limit / 500).unwrap();
         let mut after_two = 0;
         for i in 0..per_limit * 20 {
             store.set(&i.to_le_bytes(), &value, 0);

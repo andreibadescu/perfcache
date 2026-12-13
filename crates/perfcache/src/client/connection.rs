@@ -105,7 +105,7 @@ pub(crate) async fn supervise(
                 // before the first connection, when loads were cached with version 0.
                 inner.coherence.reset(&inner.l1);
                 if connected_before {
-                    inner.metrics.inc(&inner.metrics.reconnects);
+                    inner.metrics.reconnects.fetch_add(1, Ordering::Relaxed);
                 }
                 connected_before = true;
                 let (frames, outgoing) = mpsc::unbounded_channel();
@@ -253,7 +253,7 @@ async fn read_loop(
                         }
                         Frame::Reset => {
                             inner.coherence.reset(&inner.l1);
-                            inner.metrics.inc(&inner.metrics.resets);
+                            inner.metrics.resets.fetch_add(1, Ordering::Relaxed);
                         }
                         frame => {
                             let waiter = conn

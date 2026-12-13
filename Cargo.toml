@@ -19,11 +19,42 @@ tokio = { version = "1.54.1", default-features = false }
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_64"] }
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 missing_docs = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+trivial_numeric_casts = "warn"
+unreachable_pub = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
 
 [workspace.lints.cargo]
 unused_dependencies = "deny"
 
+# ./check runs with RUSTFLAGS=-D warnings, so every lint below fails the check.
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# Duplicate versions come from dependencies' own trees (syn 2 and 3), not from
+# this workspace, and cargo deny's bans check covers what matters.
+multiple_crate_versions = "allow"
+# Selected nursery lints. The group as a whole contradicts unreachable_pub
+# (redundant_pub_crate) and mostly flags style (missing_const_for_fn).
+debug_assert_with_mut_call = "warn"
+iter_on_single_items = "warn"
+needless_collect = "warn"
+redundant_clone = "warn"
+significant_drop_in_scrutinee = "warn"
+trait_duplication_in_bounds = "warn"
+use_self = "warn"
+# Selected restriction lints. unwrap and expect stay allowed in tests (clippy.toml).
+dbg_macro = "warn"
+lossy_float_literal = "warn"
+mem_forget = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+str_to_string = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+verbose_file_reads = "warn"

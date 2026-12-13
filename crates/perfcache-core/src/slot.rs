@@ -23,8 +23,11 @@ pub fn slot(key: &[u8]) -> u16 {
 
 /// Returns the slot for a hash from [`key_hash`].
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the remainder is below 16,384"
+)]
 pub fn slot_of_hash(hash: u64) -> u16 {
-    // The remainder is below 16,384, so it fits in a u16.
     (hash % u64::from(SLOTS)) as u16
 }
 

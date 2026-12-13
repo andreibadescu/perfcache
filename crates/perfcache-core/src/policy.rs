@@ -194,7 +194,7 @@ impl Policy {
         self.push_back(Segment::Window, id);
         self.sketch.ensure_capacity(self.len());
         self.evict(evicted);
-        self.take_back(id, evicted)
+        Self::take_back(id, evicted)
     }
 
     /// Records a read of a live entry and moves it towards the protected segment.
@@ -237,7 +237,7 @@ impl Policy {
         self.nodes[id as usize].weight = weight;
         self.access(id);
         self.evict(evicted);
-        self.take_back(id, evicted).is_some()
+        Self::take_back(id, evicted).is_some()
     }
 
     /// Allocates bookkeeping for `entries` entries at once, so inserts up to that
@@ -325,7 +325,7 @@ impl Policy {
     }
 
     /// Removes `id` from `evicted` if it is there, returning `None` in that case.
-    fn take_back(&self, id: NodeId, evicted: &mut Vec<Evicted>) -> Option<NodeId> {
+    fn take_back(id: NodeId, evicted: &mut Vec<Evicted>) -> Option<NodeId> {
         match evicted.iter().position(|e| e.id == id) {
             Some(index) => {
                 evicted.swap_remove(index);
@@ -466,8 +466,11 @@ impl Policy {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "for percent <= 100 the result is at most value, a u64"
+)]
 fn percent(value: u64, percent: u64) -> u64 {
-    // At most `value`, so the result fits back in a u64.
     (u128::from(value) * u128::from(percent) / 100) as u64
 }
 
@@ -509,7 +512,7 @@ mod tests {
         for hash in 0..10 {
             let (id, evicted) = insert(&mut policy, hash, 100);
             assert!(id.is_some());
-            assert!(evicted.is_empty());
+            assert_eq!(evicted.len(), 0);
         }
         assert_eq!(policy.weight(), 1_000);
         assert_eq!(policy.len(), 10);
@@ -562,7 +565,7 @@ mod tests {
         }
         let (id, evicted) = insert(&mut policy, 99, 100);
         assert_eq!(id, None);
-        assert!(evicted.is_empty());
+        assert_eq!(evicted.len(), 0);
         assert_eq!(policy.weight(), 1_000);
     }
 

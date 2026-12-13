@@ -1,6 +1,7 @@
 //! Server settings from flags and environment variables, validated at start.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -137,12 +138,11 @@ impl Config {
             let Some(flag) = arg.strip_prefix("--") else {
                 return Err(error(&arg, "expected a flag such as --memory-limit"));
             };
-            let (name, value) = match flag.split_once('=') {
-                Some((name, value)) => (name.to_owned(), value.to_owned()),
-                None => {
-                    let value = args.next().ok_or_else(|| error(flag, "missing value"))?;
-                    (flag.to_owned(), value)
-                }
+            let (name, value) = if let Some((name, value)) = flag.split_once('=') {
+                (name.to_owned(), value.to_owned())
+            } else {
+                let value = args.next().ok_or_else(|| error(flag, "missing value"))?;
+                (flag.to_owned(), value)
             };
             config.set(&name, &value)?;
         }
@@ -157,7 +157,7 @@ impl Config {
             "Usage: perfcache-server [--setting value]...\n\nEach setting can also come from its environment variable.\n\n",
         );
         for s in SETTINGS {
-            text.push_str(&format!("  --{:<20} {:<30} {}\n", s.flag, s.env, s.help));
+            let _ = writeln!(text, "  --{:<20} {:<30} {}", s.flag, s.env, s.help);
         }
         text
     }
@@ -168,12 +168,12 @@ impl Config {
             "listen" => {
                 self.listen = value
                     .parse()
-                    .map_err(|e| invalid(format!("{value:?}: {e}")))?
+                    .map_err(|e| invalid(format!("{value:?}: {e}")))?;
             }
             "http-listen" => {
                 self.http_listen = value
                     .parse()
-                    .map_err(|e| invalid(format!("{value:?}: {e}")))?
+                    .map_err(|e| invalid(format!("{value:?}: {e}")))?;
             }
             "memory-limit" => self.memory_limit = parse_bytes(value).map_err(invalid)?,
             "max-value-size" => {
@@ -193,7 +193,7 @@ impl Config {
             "shards" => {
                 self.shards = value
                     .parse()
-                    .map_err(|_| invalid(format!("{value:?} is not a count")))?
+                    .map_err(|_| invalid(format!("{value:?} is not a count")))?;
             }
             _ => return Err(error(name, "unknown setting, see --help")),
         }

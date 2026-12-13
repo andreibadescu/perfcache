@@ -42,7 +42,8 @@ fn column(rows: &[Value], key: &str) -> Vec<f64> {
 
 /// Reads every result in `dir` and renders the report. Returns the report and the
 /// number of failed runs.
-pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>> {
+#[expect(clippy::too_many_lines, reason = "split in the lean-refactor change")]
+pub(crate) fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>> {
     let mut results: Vec<Value> = Vec::new();
     let mut env = Value::Null;
     let mut paths: Vec<_> = std::fs::read_dir(dir)?
@@ -148,8 +149,7 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
                 let calls: Vec<f64> = s
                     .get("calls")
                     .and_then(Value::as_array)
-                    .map(|c| c.iter().filter_map(Value::as_f64).collect())
-                    .unwrap_or_default();
+                    .map_or_default(|c| c.iter().filter_map(Value::as_f64).collect());
                 let (low, high) = spread(&calls);
                 let _ = writeln!(
                     out,

@@ -1,4 +1,8 @@
 //! Scenarios for coherence between client L1 caches through a real L2 server.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers fail the test on any setup error"
+)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -86,7 +90,7 @@ impl Proxy {
                         while pause.load(Ordering::Acquire) {
                             tokio::time::sleep(Duration::from_millis(5)).await;
                         }
-                        let mut chunk = [0u8; 64 * 1024];
+                        let mut chunk = vec![0u8; 64 * 1024];
                         match from_server.read(&mut chunk).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => buffer.extend_from_slice(&chunk[..n]),
@@ -148,15 +152,15 @@ async fn write_on_one_instance_invalidates_the_others() {
         latencies.push(start.elapsed());
     }
     latencies.sort();
-    let at = |q: f64| latencies[((latencies.len() - 1) as f64 * q) as usize];
+    let at = |percent: usize| latencies[(latencies.len() - 1) * percent / 100];
     println!(
         "write to visibility on B over 500 writes: p50 {:?}, p99 {:?}, max {:?}; B received {} invalidations",
-        at(0.5),
-        at(0.99),
+        at(50),
+        at(99),
         latencies[latencies.len() - 1],
         b.metrics().invalidations
     );
-    assert!(at(0.99) < Duration::from_millis(5), "p99 {:?}", at(0.99));
+    assert!(at(99) < Duration::from_millis(5), "p99 {:?}", at(99));
     assert!(b.metrics().invalidations >= 500);
 }
 
@@ -265,7 +269,7 @@ async fn outage_serves_l1_calls_loaders_and_reconnect_clears_l1() {
     first.shutdown();
     assert!(first.wait().await);
     eventually("B notices the outage", || !b.metrics().connected).await;
-    while written.elapsed() < ttl - Duration::from_millis(300) {
+    while written.elapsed() < ttl.saturating_sub(Duration::from_millis(300)) {
         assert_eq!(b.get(b"cached").await.unwrap().as_deref(), Some(&b"v"[..]));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

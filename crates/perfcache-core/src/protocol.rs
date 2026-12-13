@@ -22,6 +22,7 @@ pub const MAX_KEY_LEN: usize = u16::MAX as usize;
 pub const HEADER_LEN: usize = 10;
 
 const LENGTH_FIELD: usize = 4;
+#[expect(clippy::cast_possible_truncation, reason = "a header of a few bytes")]
 const MIN_LENGTH: u32 = (HEADER_LEN - LENGTH_FIELD) as u32;
 
 mod opcode {
@@ -303,7 +304,10 @@ fn check_key(key: &[u8]) -> Result<(), EncodeError> {
 
 fn put_key(out: &mut Vec<u8>, key: &[u8]) -> Result<(), EncodeError> {
     check_key(key)?;
-    // Checked above.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "check_key bounds the length to u16"
+    )]
     out.extend_from_slice(&(key.len() as u16).to_le_bytes());
     out.extend_from_slice(key);
     Ok(())
@@ -329,6 +333,7 @@ pub struct Decoded {
 ///
 /// Fails on an oversized or undersized length, an unknown opcode or a payload
 /// that does not match its opcode.
+#[expect(clippy::too_many_lines, reason = "split in the lean-refactor change")]
 pub fn decode(input: &[u8], max_frame: u32) -> Result<Option<Decoded>, DecodeError> {
     let Some(length) = input.get(..LENGTH_FIELD) else {
         return Ok(None);

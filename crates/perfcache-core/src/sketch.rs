@@ -1,4 +1,4 @@
-//! Frequency estimation for TinyLFU admission.
+//! Frequency estimation for `TinyLFU` admission.
 //!
 //! [`FrequencySketch`] estimates how often a key was seen recently. It combines a
 //! count-min sketch of 4-bit counters with a doorkeeper Bloom filter that absorbs
@@ -136,8 +136,12 @@ impl FrequencySketch {
             .map(|row| self.count_at(self.index_of(hash, row), start + row))
             .min()
             .unwrap_or(0);
-        // A 4-bit counter always fits in a u8.
-        count as u8 + u8::from(self.doorkeeper.contains(hash))
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a 4-bit counter fits in a u8"
+        )]
+        let count = count as u8;
+        count + u8::from(self.doorkeeper.contains(hash))
     }
 
     /// Halves every counter, clears the doorkeeper and halves the access count.
@@ -149,8 +153,11 @@ impl FrequencySketch {
         self.additions /= 2;
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the mask keeps the value below the table length, a usize"
+    )]
     fn index_of(&self, hash: u64, row: usize) -> usize {
-        // The mask keeps the value below the table length, which is a usize.
         (mix(hash ^ ROW_SEEDS[row]) & self.table_mask) as usize
     }
 
@@ -216,8 +223,9 @@ fn clamp_capacity(capacity: usize) -> usize {
     capacity.clamp(1, MAX_CAPACITY)
 }
 
+/// Two bits pick one of four groups of four counters in a word.
+#[expect(clippy::cast_possible_truncation, reason = "the value is at most 12")]
 fn start_slot(hash: u64) -> usize {
-    // Two bits pick one of four groups of four counters in a word.
     ((hash & 3) << 2) as usize
 }
 
@@ -323,7 +331,7 @@ mod tests {
             .clone()
             .map(|key| u32::from(sketch.frequency(key)))
             .sum();
-        let cold_mean = f64::from(cold_total) / cold.count() as f64;
+        let cold_mean = f64::from(cold_total) / f64::from(u32::try_from(cold.count()).unwrap());
         assert!(cold_mean < 1.5, "mean cold frequency {cold_mean}");
     }
 
