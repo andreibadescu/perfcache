@@ -360,6 +360,24 @@ async fn replay(
 }
 
 impl LatencyResult {
+    /// A run with failed requests did not measure the target, for example because it
+    /// was lost mid-run. It must be reported as failed, not as a latency.
+    pub fn check_errors(&self) -> Result<(), String> {
+        let errors: u64 = self.repeats.iter().map(|r| r.errors).sum();
+        if errors == 0 {
+            return Ok(());
+        }
+        let requests: u64 = self
+            .repeats
+            .iter()
+            .map(|r| r.reads + r.writes + r.errors)
+            .sum();
+        Err(format!(
+            "{errors} of {requests} requests failed over {} repeats",
+            self.repeats.len()
+        ))
+    }
+
     pub fn to_json(&self) -> Value {
         let repeats: Vec<Value> = self
             .repeats
@@ -388,5 +406,40 @@ impl EfficiencyResult {
             "limit_mib": self.limit_mib, "keys": self.keys, "requests": self.requests,
             "hits": self.hits, "memory_used_bytes": self.memory_used_bytes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repeat(errors: u64) -> LatencyRepeat {
+        LatencyRepeat {
+            p50_us: 1.0,
+            p99_us: 2.0,
+            p999_us: 3.0,
+            max_us: 4.0,
+            throughput: 100.0,
+            reads: 95,
+            read_misses: 0,
+            writes: 5,
+            errors,
+            start_lag_p999_us: 1.0,
+        }
+    }
+
+    #[test]
+    fn failed_requests_fail_the_latency_run() {
+        let result = |errors| LatencyResult {
+            keys: 10,
+            rate: 100.0,
+            duration_s: 1.0,
+            repeats: vec![repeat(0), repeat(errors)],
+        };
+        assert_eq!(result(0).check_errors(), Ok(()));
+        assert_eq!(
+            result(3).check_errors(),
+            Err("3 of 203 requests failed over 2 repeats".to_owned())
+        );
     }
 }

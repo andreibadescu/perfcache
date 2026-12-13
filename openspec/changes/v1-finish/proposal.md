@@ -16,8 +16,9 @@ Three gaps found in review must close before v1 is called done.
 
 - The `delivery` change is dropped from v1 and the README stops promising an
   image, a chart, a dashboard and CI.
-- `scripts/bench` marks a suite failed when the harness exits without writing a
-  result, for example after a crash or a lost target.
+- A latency run with failed requests is reported as failed rather than as a
+  latency, and `scripts/bench` marks a suite failed when the harness exits without
+  writing a result, for example after a crash.
 - `scripts/lab` refuses to start while another lab run holds its lock.
 - Evidence in `dev-env-and-l1` stops naming the owner's home path and LAN addresses.
 

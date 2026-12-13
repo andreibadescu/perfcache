@@ -7,7 +7,7 @@
 
 ## 2. Fixes
 
-- [ ] 2.1 Write a failed result when the harness exits without one
+- [ ] 2.1 Fail a latency run with failed requests, and write a failed result when the harness exits without one
 - [ ] 2.2 Add the lab lock
 - [ ] 2.3 Verify the three scenarios
 

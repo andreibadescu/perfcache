@@ -117,7 +117,9 @@ fn run(options: &Options) -> Result<ExitCode, Error> {
                     duration: Duration::from_secs(number(options, "duration-s", 10)?),
                     repeats: number(options, "repeats", 5)?,
                 };
-                suites::latency(target, &options).await?.to_json()
+                let result = suites::latency(target, &options).await?;
+                result.check_errors()?;
+                result.to_json()
             }
             "stampede" => {
                 let target = Arc::new(
