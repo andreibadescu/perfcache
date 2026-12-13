@@ -138,7 +138,7 @@ fn run(options: &Options) -> Result<ExitCode, Error> {
                 }
                 // perfcache gets the same total budget: each of its four L1 caches 1/N of
                 // it, and the L2, started by scripts/bench, the rest.
-                let share: u64 = number(options, "l1-share", 8)?;
+                let share: u64 = number(options, "l1-share", 32)?;
                 if share < 5 {
                     return Err("--l1-share must be at least 5, leaving the L2 a share".into());
                 }

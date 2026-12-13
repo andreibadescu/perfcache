@@ -6,7 +6,7 @@
 #   scripts/lab run HEAD scripts/bench
 #
 # BENCH_TARGETS, BENCH_SUITES and BENCH_LIMITS_MIB narrow a run. BENCH_L1_SHARE=N gives each
-# perfcache L1 1/N of the efficiency budget (default 8). BENCH_QUICK=1
+# perfcache L1 1/N of the efficiency budget (default 32). BENCH_QUICK=1
 # shortens every suite for a smoke run. BENCH_BREAK=<target> makes that target's
 # container fail its health check, to test failure reporting.
 set -eu
@@ -17,7 +17,7 @@ targets=${BENCH_TARGETS:-perfcache redis valkey dragonfly}
 suites=${BENCH_SUITES:-latency stampede efficiency}
 # Dragonfly needs at least 256 MiB per thread, so 512 MiB with 2 CPUs.
 limits=${BENCH_LIMITS_MIB:-512 1024}
-l1_share=${BENCH_L1_SHARE:-8}
+l1_share=${BENCH_L1_SHARE:-32}
 if [ "${BENCH_QUICK:-0}" = 1 ]; then
     latency_args='--keys 20000 --rate 5000 --duration-s 2 --repeats 2'
     stampede_args='--repeats 2'
