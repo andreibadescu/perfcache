@@ -1,0 +1,59 @@
+# local-cache Specification
+
+## Purpose
+
+The in-process L1 cache: byte-bounded W-TinyLFU eviction, expiry, one load per key with errors delivered to every waiter, and stale values served during a background refresh.
+
+## Requirements
+
+### Requirement: Bounded memory with frequency-aware eviction
+
+The L1 cache SHALL never hold more than its configured weight capacity, and SHALL
+use W-TinyLFU admission so that frequently read keys are kept over keys read once.
+
+#### Scenario: Capacity is never exceeded
+
+- **WHEN** 16 threads insert 10 times more weight than the configured capacity
+- **THEN** the total weight reported by the cache never exceeds the capacity
+- **AND** every entry still present returns the value last written for its key
+
+#### Scenario: Hot keys survive a one-time scan
+
+- **WHEN** 1,000 keys are each read 100 times and then 1,000,000 distinct cold keys are read once
+- **THEN** at least 95% of the 1,000 hot keys are still cached
+
+### Requirement: Expiry
+
+The L1 cache SHALL NOT return an entry after its time to live has passed.
+
+#### Scenario: Expired entry is not served
+
+- **WHEN** a key is stored with a 50 ms TTL and read 60 ms later on a controllable clock
+- **THEN** the read is a miss and the entry is removed
+
+### Requirement: One load per key
+
+`get_or_load` SHALL run at most one loader per key at a time and give its result to
+every caller waiting on that key.
+
+#### Scenario: Concurrent misses trigger one load
+
+- **WHEN** 1,000 tasks call `get_or_load` for the same missing key and the loader takes 20 ms
+- **THEN** the loader runs exactly once and all 1,000 tasks receive its value
+
+#### Scenario: Loader failure reaches every waiter
+
+- **WHEN** the loader for a key returns an error while 100 tasks wait on it
+- **THEN** all 100 tasks receive the error, nothing is cached
+- **AND** the next call for that key runs the loader again
+
+### Requirement: Stale-while-revalidate
+
+When an entry is past its refresh time but within its stale window, `get_or_load`
+SHALL return the current value at once and refresh it in the background, once.
+
+#### Scenario: Stale value is served during refresh
+
+- **WHEN** 100 tasks read a key that is past its refresh time and the loader takes 20 ms
+- **THEN** every task receives the old value without waiting for the loader
+- **AND** the loader runs once and later reads return the new value
