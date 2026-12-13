@@ -57,15 +57,22 @@ run() {
     name=$(printf '%.12s' "$sha")-$stamp
 
     artifacts
+    # One run at a time: a second run would share, and then delete, the same VM.
+    lock=$COLIMA_HOME/$profile.lock
+    mkdir -p "$COLIMA_HOME"
+    mkdir "$lock" 2>/dev/null ||
+        fail "Another lab run holds $lock. If none is running, remove it with rmdir."
+    trap 'rmdir "$lock"' EXIT
+    trap 'exit 130' INT TERM
     if exists; then
         # Not deleted on refusal: it may not be ours.
         colima status --profile "$profile" >/dev/null 2>&1 || start
         share_free || fail "The existing $profile VM was not created by scripts/lab or has shared folders. Inspect it, then remove it with colima delete --profile $profile."
         echo "Reusing the kept lab VM $profile." >&2
-        trap '[ "${LAB_KEEP:-0}" = 1 ] || delete' EXIT
+        trap '[ "${LAB_KEEP:-0}" = 1 ] || delete; rmdir "$lock"' EXIT
         trap 'exit 130' INT TERM
     else
-        trap '[ "${LAB_KEEP:-0}" = 1 ] || delete' EXIT
+        trap '[ "${LAB_KEEP:-0}" = 1 ] || delete; rmdir "$lock"' EXIT
         trap 'exit 130' INT TERM
         start
         guest sudo touch /etc/perfcache-lab
@@ -113,7 +120,9 @@ echo "Lab clone $dir at $2" >&2
 
 case "${1-}" in
     run) shift; run "$@" ;;
-    delete) ! exists || delete ;;
+    delete)
+        [ ! -d "$COLIMA_HOME/$profile.lock" ] || fail "A lab run holds $COLIMA_HOME/$profile.lock."
+        ! exists || delete ;;
     status) colima list ;;
     *) usage ;;
 esac

@@ -11,7 +11,7 @@
   `perfcache-bench` (GET, SET with PX, INFO). The `redis` crate was dropped: it
   pulled 40 more packages, including a licence outside `deny.toml` and a second
   `syn`. perfcache runs as its release binary on a pinned Ubuntu image, the same
-  release as the VM; the `delivery` change adds its own image.
+  release as the VM; a perfcache image is not part of v1.
 - **Open-loop load.** Requests are scheduled at a fixed rate and latency is
   measured from the scheduled time, so queueing delay is not hidden (coordinated
   omission). Latencies go into HdrHistogram. The generator runs on its own thread

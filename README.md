@@ -14,19 +14,14 @@ Valkey and Dragonfly on the same machine:
 2. Calls avoided to the backing data source when hot keys expire (stampede protection).
 3. Hit rate per megabyte of cache memory.
 
-It ships as a container image and a Helm chart, with Prometheus metrics and a
-Grafana dashboard. The audience is hiring managers for DevOps roles, so the
-method, the reproducibility and the operations matter as much as the numbers.
-
-v1 is planned as five OpenSpec changes, built in this order:
-
-1. [dev-env-and-l1](openspec/changes/dev-env-and-l1/proposal.md): development VM and L1 cache.
-2. [l2-server-and-coherence](openspec/changes/l2-server-and-coherence/proposal.md): L2 server and invalidation.
-3. [dev-container](openspec/changes/dev-container/proposal.md): development container and lab VM, replacing the development VM from the first change.
-4. [benchmarks](openspec/changes/benchmarks/proposal.md): comparisons with Redis, Valkey and Dragonfly.
-5. [delivery](openspec/changes/delivery/proposal.md): image, Helm chart, monitoring and CI.
+v1 is the tool itself: the L1 cache library, the L2 server with health checks
+and Prometheus metrics, the two-tier client and the benchmark harness, all
+described below. Plans, specs and evidence for each step are in `openspec/`.
 
 ### Not in v1
+
+- Packaging and operations: a container image, a Helm chart, a metrics and
+  dashboard stack, and CI. They come when perfcache is distributed.
 
 - Redis compatibility. perfcache has its own protocol, client and tools.
 - Sharding (v2), replicas with automatic failover (v3).
@@ -89,7 +84,8 @@ Each development container:
 configured preferences file is not visible in the VM, and names a VM-local clone
 as the alternative. `scripts/lab` uses an existing `perfcache-lab` VM only if it
 created it and the VM has no shared folders, and it refuses a linked `.artifacts`
-folder rather than extracting lab output through it.
+folder rather than extracting lab output through it. One lab run at a time: a
+second exits 2 while the first holds `~/.colima-perfcache/perfcache-lab.lock`.
 
 Isolation, and how to check it:
 

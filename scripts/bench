@@ -59,9 +59,19 @@ run() {
         compose run --rm --no-deps harness failed --target "$target" --suite "$suite" \
             --reason "$reason; logs: $logs" --out "/out/$name.json" >/dev/null 2>&1 || true
         echo "   FAILED: $reason"
-    elif ! compose run --rm --no-deps harness run --target "$target" --host "$target" --suite "$suite" \
+    elif compose run --rm --no-deps harness run --target "$target" --host "$target" --suite "$suite" \
             --out "/out/$name.json" "$@"; then
+        :
+    else
+        status=$?
         echo "   FAILED during the run"
+        # A crash or a lost target can end the harness before it writes a result.
+        if [ ! -s "$out/$name.json" ]; then
+            logs=$(compose logs --no-color --tail 3 "$target" 2>&1 | tr '\n' ' ' | tr -d '"' | cut -c1-300)
+            compose run --rm --no-deps harness failed --target "$target" --suite "$suite" \
+                --reason "harness exited with status $status without a result; target logs: $logs" \
+                --out "/out/$name.json" >/dev/null 2>&1 || true
+        fi
     fi
     compose rm --stop --force --volumes "$target" >/dev/null 2>&1 || true
 }
