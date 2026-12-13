@@ -12,5 +12,7 @@
   an eighth need at most 9/7 of the current slots, which rounds up to the next
   power of two). Its allocation is therefore at most twice the current one, and
   the check uses that bound. Only an affordable growth allocates. An empty table's
-  first allocation is small and is checked after the fact, as before.
+  first allocation is bounded by 8 buckets, and when the budget cannot pay even
+  for that, the insert is refused instead of allocating a table the shard cannot
+  afford.
 - **Recovery.** No persistent state.
