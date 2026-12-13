@@ -62,6 +62,9 @@ pub struct EfficiencyResult {
     pub hits: u64,
     /// The most hits any cache could get on this trace.
     pub ceiling_hits: u64,
+    /// Writes the target refused because it was out of memory, as Dragonfly does
+    /// while it frees space. Cache-aside treats them as not stored.
+    pub refused_writes: u64,
     pub memory_used_bytes: u64,
 }
 
@@ -361,7 +364,7 @@ pub async fn efficiency(
 ) -> Result<EfficiencyResult, BoxError> {
     let zipf = Arc::new(Zipf::new(keys, ZIPF_S));
     replay(&target, &zipf, warm, 1).await?;
-    let hits = replay(&target, &zipf, measured, 2).await?;
+    let (hits, refused_writes) = replay(&target, &zipf, measured, 2).await?;
     let memory_used_bytes = target.memory_used().await?;
     Ok(EfficiencyResult {
         limit_mib,
@@ -369,6 +372,7 @@ pub async fn efficiency(
         requests: measured,
         hits,
         ceiling_hits: ceiling_hits(&zipf, warm, measured),
+        refused_writes,
         memory_used_bytes,
     })
 }
@@ -402,35 +406,49 @@ fn ceiling_hits(zipf: &Zipf, warm: u64, measured: u64) -> u64 {
     requests - new_keys.len() as u64
 }
 
+/// Whether an error is a cache refusing a write because it is full, which
+/// cache-aside treats as not stored rather than as a failure.
+fn out_of_memory(error: &BoxError) -> bool {
+    let message = error.to_string();
+    message.contains("Out of memory") || message.starts_with("OOM")
+}
+
+/// Returns the hits and the writes refused for lack of memory.
 async fn replay(
     target: &Arc<Target>,
     zipf: &Arc<Zipf>,
     requests: u64,
     seed: u64,
-) -> Result<u64, BoxError> {
+) -> Result<(u64, u64), BoxError> {
     let mut tasks = JoinSet::new();
     for worker in 0..REPLAY_WORKERS {
         let (target, zipf) = (target.clone(), zipf.clone());
         tasks.spawn(async move {
-            let mut hits = 0;
+            let (mut hits, mut refused) = (0, 0);
             for key in trace(&zipf, requests, seed, worker) {
                 let name = key_name(key);
                 if target.get(worker as usize, &name).await?.is_some() {
                     hits += 1;
-                } else {
-                    target
-                        .set(worker as usize, &name, value(key, 0), None)
-                        .await?;
+                } else if let Err(e) = target
+                    .set(worker as usize, &name, value(key, 0), None)
+                    .await
+                {
+                    if !out_of_memory(&e) {
+                        return Err(e);
+                    }
+                    refused += 1;
                 }
             }
-            Ok::<_, BoxError>(hits)
+            Ok::<_, BoxError>((hits, refused))
         });
     }
-    let mut hits = 0;
+    let (mut hits, mut refused) = (0, 0);
     while let Some(done) = tasks.join_next().await {
-        hits += done??;
+        let (h, r) = done??;
+        hits += h;
+        refused += r;
     }
-    Ok(hits)
+    Ok((hits, refused))
 }
 
 impl LatencyResult {
@@ -479,7 +497,8 @@ impl EfficiencyResult {
     pub fn to_json(&self) -> Value {
         json!({
             "limit_mib": self.limit_mib, "keys": self.keys, "requests": self.requests,
-            "hits": self.hits, "ceiling_hits": self.ceiling_hits, "memory_used_bytes": self.memory_used_bytes,
+            "hits": self.hits, "ceiling_hits": self.ceiling_hits, "refused_writes": self.refused_writes,
+            "memory_used_bytes": self.memory_used_bytes,
         })
     }
 }
@@ -532,5 +551,15 @@ mod tests {
         // Without a warm-up, at most two first reads miss.
         let cold = ceiling_hits(&zipf, 0, measured);
         assert!((measured - 2..measured).contains(&cold), "{cold}");
+    }
+
+    #[test]
+    fn only_out_of_memory_refusals_count_as_not_stored() {
+        let error = |m: &str| -> BoxError { m.into() };
+        assert!(out_of_memory(&error("ERR Out of memory")));
+        assert!(out_of_memory(&error(
+            "OOM command not allowed when used memory > 'maxmemory'."
+        )));
+        assert!(!out_of_memory(&error("connection reset by peer")));
     }
 }

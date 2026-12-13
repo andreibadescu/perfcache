@@ -176,8 +176,9 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
         Where perfcache's hit rate per MiB is below Redis's, two costs explain it: every entry is accounted at worst-case overhead, \
         so a budget holds fewer entries than their bytes would allow, and hot keys are stored again in each of the 4 L1 caches. \
         The ceiling is the best hit rate any cache could reach on the trace: every key's first read misses. \
-        A target that used less than 90% of its limit never had to evict, so its row measures footprint, not eviction, and is marked.\n\n");
-    out.push_str("| Limit MiB | Target | Hit rate | Ceiling | Used MiB | Hit rate per configured MiB | Hit rate per used MiB |\n| --- | --- | --- | --- | --- | --- | --- |\n");
+        A target that used less than 90% of its limit never had to evict, so its row measures footprint, not eviction, and is marked. \
+        Refused writes are writes a full target rejected with an out-of-memory error instead of evicting; cache-aside treats them as not stored.\n\n");
+    out.push_str("| Limit MiB | Target | Hit rate | Ceiling | Used MiB | Refused writes | Hit rate per configured MiB | Hit rate per used MiB |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n");
     let mut efficiency: Vec<&Value> = suite("efficiency").collect();
     efficiency.sort_by_key(|r| {
         (
@@ -201,10 +202,11 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
                 };
                 let _ = writeln!(
                     out,
-                    "| {limit:.0} | {}{evicted} | {:.2}% | {:.2}% | {used:.1} | {:.3}% | {:.3}% |",
+                    "| {limit:.0} | {}{evicted} | {:.2}% | {:.2}% | {used:.1} | {:.0} | {:.3}% | {:.3}% |",
                     text(r, "target"),
                     rate * 100.0,
                     ceiling * 100.0,
+                    num(e, "refused_writes"),
                     rate * 100.0 / limit,
                     rate * 100.0 / used.max(0.001)
                 );
@@ -212,7 +214,7 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
             (_, reason) => {
                 let _ = writeln!(
                     out,
-                    "| | {} | failed: {} | | | | |",
+                    "| | {} | failed: {} | | | | | |",
                     text(r, "target"),
                     reason.unwrap_or_default()
                 );

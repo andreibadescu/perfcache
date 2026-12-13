@@ -20,4 +20,12 @@
 - **Flag.** A RESP target whose `used_memory` stays below 90% of its limit did not
   have to evict. The report marks that row, so a too-small trace (for example a
   quick run) cannot pass as an eviction result.
+- **Generator CPU.** The first full run showed Redis with a 1.5 ms start lag and
+  an 8.3 ms p999: the harness ran 3 Tokio workers and the spinning generator on its
+  3 pinned CPUs. The latency suite now runs one worker fewer than the CPUs it has.
+- **Refused writes.** In the same run Dragonfly answered writes with `ERR Out of
+  memory` once full, and the harness counted the suite as failed. A cache that
+  refuses to store a value is behaving like a cache, as perfcache's admission
+  policy does, so the efficiency suite counts out-of-memory refusals separately
+  and treats them as not stored. Any other error still fails the suite.
 - **Recovery.** Runs stay stateless.

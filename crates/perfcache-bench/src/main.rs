@@ -89,20 +89,23 @@ fn write(path: &Path, result: &Value) -> Result<(), Error> {
 }
 
 fn run(options: &Options) -> Result<ExitCode, Error> {
-    eprintln!(
-        "perfcache-bench: {} worker threads",
-        std::thread::available_parallelism().map_or(1, usize::from)
-    );
     let (name, host, suite) = (
         required(options, "target")?,
         required(options, "host")?,
         required(options, "suite")?,
     );
+    // The latency generator spins on its own thread, so it keeps one CPU to itself;
+    // sharing it with a worker made it start requests up to 1.5 ms late.
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let threads = if suite == "latency" {
+        cpus.saturating_sub(1).max(1)
+    } else {
+        cpus
+    };
+    eprintln!("perfcache-bench: {threads} worker threads on {cpus} CPUs");
     let out = PathBuf::from(required(options, "out")?);
     let keys: u64 = number(options, "keys", 1_000_000)?;
     let limit_mib: u64 = number(options, "limit-mib", 0)?;
-    // Match the container's CPU quota so the harness is not throttled mid-run.
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads)
         .enable_all()

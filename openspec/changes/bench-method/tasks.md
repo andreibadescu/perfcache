@@ -9,6 +9,7 @@
 
 - [ ] 2.1 Default to 16,000,000 keys and 8,000,000 measured requests in full runs
 - [ ] 2.2 Compute the trace ceiling and flag targets below 90% of their limit
+- [ ] 2.3 Count out-of-memory write refusals as not stored, and give the latency generator its own CPU
 
 ## 3. Report and docs
 
