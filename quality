@@ -1,5 +1,5 @@
 #!/bin/sh
-# The disposable Docker runner is offline. Workspace checks use the guest as-is.
+# Run project commands directly in the configured environment.
 set -eu
 fail() { printf '%s\n' "$*" >&2; exit 2; }
 

@@ -329,13 +329,15 @@ with the same optional security or image arguments.
 | Each final container archive | `./check image /path/to/image.tar` |
 | Independent inventory reassessment | `./check sbom /path/to/inventory.cdx.json` |
 
-Scans require Trivy. Image checks also use jq. Keep the inventory with the release.
+Provision Trivy in the guest. Allow database downloads or preload and refresh
+the databases and disable updates for offline use. Source and image scans need GNU tar.
+Image checks also need jq and sha256sum or shasum. Keep inventories with releases.
 
 Demonstrate a useful result from a clean checkout and check one realistic failure.
 
 ## Release
 
-Test setup and build from a clean checkout of the reviewed commit. Exclude Git
-and private inputs from Docker builds. Record commit, target, archive hash, SBOM
+Test setup and build from a clean checkout of the verified commit before archival.
+Exclude Git and private inputs from Docker builds. Record commit, target, archive hash, SBOM
 and registry digest per image. Review permissions, migrations and rollback.
 Preview first. After authorized deployment, test health and the main journey.
