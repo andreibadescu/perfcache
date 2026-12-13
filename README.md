@@ -413,32 +413,33 @@ the VM sees a generic CPU), the VM, Docker, the image digests and the limits.
 
 ### Results
 
-From one reviewed full run at commit 4c1fa2c on 2026-12-13, on an Apple M4 Pro
+From one reviewed full run at commit 9f0c50a on 2026-12-13, on an Apple M4 Pro
 with 24 GiB (lab VM with 6 CPUs and 10 GiB).
 
 | Target | p50 µs | p99 µs | p999 µs | Data source calls per expiry | Hit rate at 512 MiB | Hit rate at 1 GiB |
 | --- | --- | --- | --- | --- | --- | --- |
-| perfcache | 1.7 | 112.6 | 368.4 | 4 | 75.16% | 78.25% |
-| Redis | 58.0 | 95.4 | 314.6 | 1,000 | 74.81% | 79.90% |
-| Valkey | 57.5 | 92.1 | 211.2 | 1,000 | 74.86% | 79.93% |
-| Dragonfly | 71.4 | 137.3 | 732.7 | 1,000 | 75.79% | 80.45% |
+| perfcache | 1.5 | 102.5 | 144.3 | 4 | 75.50% | 78.76% |
+| Redis | 56.6 | 96.0 | 317.4 | 1,000 | 74.81% | 79.90% |
+| Valkey | 57.9 | 92.0 | 279.8 | 1,000 | 74.86% | 79.93% |
+| Dragonfly | 71.9 | 141.1 | 727.6 | 1,000 | 75.81% | 80.45% |
 
 The trace's ceiling is 81.43%: no cache can do better.
 
-- **Latency:** every target sustained 30,000 requests/s with no errors. 58% of
-  perfcache's reads were answered in process, which puts its p50 at 1.7 µs. The
-  harness's own cost of starting a network request was 14 to 17 µs at p50 for every
+- **Latency:** every target sustained 30,000 requests/s with no errors. 59% of
+  perfcache's reads were answered in process, which puts its p50 at 1.5 µs. The
+  harness's own cost of starting a network request was 13 to 17 µs at p50 for every
   target, so network latencies are compared on equal terms. perfcache's p99 and
   p999 come from its L2 misses, which take a network round trip like any server's,
-  and are close to Redis and Valkey.
+  and are level with Redis and Valkey.
 - **Stampede:** perfcache called the data source once per application instance,
   4 times per expiry. Plain cache-aside called it once per reader, 1,000 times.
-- **Hit rate per MB:** perfcache beats Redis and Valkey at 512 MiB, 75.16% against
-  74.81%, and trails them at 1 GiB, 78.25% against 79.90%. Its eviction policy
-  keeps the right keys, but every entry costs more memory than in Redis, and the
-  L1 caches repeat the hottest keys. Dragonfly refused about 1.7 million writes at
-  512 MiB rather than evict, which acts like admission control, and reached the
-  best hit rate at both limits.
+- **Hit rate per MB:** perfcache beats Redis and Valkey at 512 MiB, 75.50% against
+  74.81%, and trails them at 1 GiB, 78.76% against 79.90%, while its limit bounds
+  what it really allocates. Its eviction policy keeps the right keys, but each
+  entry carries more bookkeeping than in Redis, and the L1 caches repeat the
+  hottest keys. Dragonfly refused about 1.6 million writes at 512 MiB rather than
+  evict, which acts like admission control, and reached the best hit rate at both
+  limits.
 - **Splitting the budget:** giving each L1 an eighth of the budget, as earlier runs
   did, cost about 2.5 points at both limits. A larger L1 answers more reads in
   process; a larger L2 holds more distinct keys. The measurement behind the 1/32

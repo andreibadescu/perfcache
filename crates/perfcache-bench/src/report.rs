@@ -186,10 +186,10 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
         out,
         "A Zipf trace replayed with cache-aside at each memory limit. Every target gets the same total budget: {split} "
     );
-    out.push_str("Used memory is what each system reports: `used_memory` for the RESP servers, accounted L1 plus L2 bytes for perfcache, which assumes worst-case table overhead. \
+    out.push_str("Used memory is what each system reports: `used_memory` for the RESP servers, accounted L1 plus L2 bytes for perfcache: its entries plus its hash tables and eviction bookkeeping as allocated. \
         The limits start at 512 MiB because Dragonfly needs at least 256 MiB per thread, 512 MiB with its 2 threads. \
-        Where perfcache's hit rate per MiB is below Redis's, two costs explain it: every entry is accounted at worst-case overhead, \
-        so a budget holds fewer entries than their bytes would allow, and hot keys are stored again in each of the 4 L1 caches. \
+        Where perfcache's hit rate per MiB is below Redis's, two costs explain it: each entry carries more bookkeeping than in Redis, \
+        and hot keys are stored again in each of the 4 L1 caches. \
         The ceiling is the best hit rate any cache could reach on the trace: every key's first read misses. \
         A target that used less than 90% of its limit never had to evict, so its row measures footprint, not eviction, and is marked. \
         Refused writes are writes a full target rejected with an out-of-memory error instead of evicting; cache-aside treats them as not stored.\n\n");
