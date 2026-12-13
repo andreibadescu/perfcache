@@ -33,6 +33,107 @@ impl Entry {
 struct Shard {
     table: HashTable<Entry>,
     policy: Policy,
+    /// This shard's share of the memory limit, for its entries and its structures.
+    budget: u64,
+    /// How many entries the table holds before it must grow, without removed ones.
+    slots: usize,
+}
+
+impl Shard {
+    fn new(budget: u64) -> Self {
+        let mut shard = Self {
+            table: HashTable::new(),
+            policy: Policy::new(budget),
+            budget,
+            slots: 0,
+        };
+        shard.fit(&mut Vec::new());
+        shard
+    }
+
+    /// Bytes the table and policy allocate, whatever they hold.
+    fn structure(&self) -> u64 {
+        (self.table.allocation_size() + self.policy.allocation_size()) as u64
+    }
+
+    /// Removes evicted entries from the table.
+    fn drop_evicted(&mut self, evicted: &[Evicted]) {
+        for Evicted { id, hash } in evicted {
+            if let Ok(occupied) = self.table.find_entry(*hash, |e| e.node == *id) {
+                occupied.remove();
+            }
+        }
+    }
+
+    /// The policy's capacity: what the structures leave of the budget, but no more
+    /// than the entries could ever use once the structures have grown for them, so
+    /// a filling shard sizes its window and protected segments for its steady state.
+    fn entry_capacity(&self) -> u64 {
+        // A full table has 8/7 slots per entry, each with a control byte.
+        let least = ((size_of::<Entry>() + 1) * 8 / 7
+            + Policy::NODE_BYTES
+            + size_of::<NodeId>()
+            + FrequencySketch::BYTES_PER_ENTRY) as u64;
+        let left = self.budget.saturating_sub(self.structure());
+        let Some(average) = self.policy.weight().checked_div(self.policy.len() as u64) else {
+            return left;
+        };
+        let most = u128::from(self.budget) * u128::from(average) / u128::from(average + least);
+        left.min(u64::try_from(most).unwrap_or(u64::MAX))
+    }
+
+    /// Sets the policy's capacity for the current structures and entries, evicting
+    /// until the entries fit. Call it after anything that can grow the table or the policy.
+    fn fit(&mut self, evicted: &mut Vec<Evicted>) {
+        let start = evicted.len();
+        let capacity = self.entry_capacity();
+        self.policy.set_capacity(capacity, evicted);
+        self.drop_evicted(&evicted[start..]);
+    }
+
+    /// Makes sure the table can take one more entry, growing only when the live
+    /// entries need it and the budget can pay for it.
+    ///
+    /// hashbrown doubles a table whose free slots are used up unless at most half
+    /// of it is live, and removed entries use up free slots. While the live entries
+    /// plus an eighth still fit, the table is rebuilt at its size instead, which
+    /// clears them. A larger table, and the policy reserved to match it, must fit in
+    /// the budget with the entries; if not, the policy's next victims are evicted
+    /// until the live entries fit the current size. The structures therefore only
+    /// grow when affordable and never outgrow the budget.
+    fn reserve_one(&mut self, evicted: &mut Vec<Evicted>) {
+        if self.table.len() < self.table.capacity() {
+            return;
+        }
+        let needed = |live: usize| live + live / 8 + 1;
+        if needed(self.table.len()) > self.slots {
+            let fresh = HashTable::<Entry>::with_capacity(needed(self.table.len()));
+            let slots = fresh.capacity();
+            let after = self.structure() - self.table.allocation_size() as u64
+                + fresh.allocation_size() as u64
+                - self.policy.allocation_size() as u64
+                + self.policy.allocation_for(slots + 1) as u64;
+            if self.policy.weight() + after <= self.budget {
+                self.rebuild(fresh);
+                self.policy.reserve(slots + 1);
+                self.slots = slots;
+                return;
+            }
+        }
+        while !self.table.is_empty() && needed(self.table.len()) > self.slots {
+            let start = evicted.len();
+            self.policy.evict_one(evicted);
+            self.drop_evicted(&evicted[start..]);
+        }
+        self.rebuild(HashTable::with_capacity(self.slots));
+    }
+
+    fn rebuild(&mut self, mut fresh: HashTable<Entry>) {
+        for entry in self.table.drain() {
+            fresh.insert_unique(entry.hash, entry, |e| e.hash);
+        }
+        self.table = fresh;
+    }
 }
 
 /// A value read from the store.
@@ -55,10 +156,12 @@ pub struct Written {
     pub stored: bool,
 }
 
-/// Bytes accounted per entry on top of its key and value.
-///
-/// Like the L1 cache, it assumes the table and policy have just doubled, plus the
-/// value's reference-count header and a share of the frequency sketch.
+/// The value's reference-count header, allocated with every entry.
+const ARC_HEADER: u64 = 2 * size_of::<usize>() as u64;
+
+/// The most an entry can cost beyond its key and value, with the table and policy
+/// just doubled. The store accounts what they really allocate; this bound only
+/// checks that a shard can hold the largest entry.
 #[must_use]
 pub fn entry_overhead() -> u64 {
     let table = ((size_of::<Entry>() + 1) * 16).div_ceil(7);
@@ -86,13 +189,7 @@ impl Store {
     pub fn new(limit: u64, shards: usize) -> Self {
         let count = shards as u64;
         let shards = (0..count)
-            .map(|i| {
-                let capacity = limit / count + u64::from(i < limit % count);
-                Mutex::new(Shard {
-                    table: HashTable::new(),
-                    policy: Policy::new(capacity),
-                })
-            })
+            .map(|i| Mutex::new(Shard::new(limit / count + u64::from(i < limit % count))))
             .collect();
         Self {
             shards,
@@ -147,24 +244,29 @@ impl Store {
         let version = self.version.fetch_add(1, Ordering::Relaxed) + 1;
         let shard = &mut *shard;
         let mut evicted = Vec::new();
-        let stored = match shard.table.find_entry(hash, |e| *e.key == *key) {
-            Ok(mut occupied) => {
-                if shard
-                    .policy
-                    .update(occupied.get().node, weight, &mut evicted)
-                {
-                    let entry = occupied.get_mut();
-                    entry.value = Arc::from(value);
-                    entry.version = version;
-                    entry.expires_at = expires_at;
-                    true
-                } else {
-                    occupied.remove();
-                    false
-                }
+        let kept = if let Ok(mut occupied) = shard.table.find_entry(hash, |e| *e.key == *key) {
+            let node = occupied.get().node;
+            if shard.policy.update(node, weight, &mut evicted) {
+                let entry = occupied.get_mut();
+                entry.value = Arc::from(value);
+                entry.version = version;
+                entry.expires_at = expires_at;
+                Some(node)
+            } else {
+                occupied.remove();
+                None
             }
-            Err(absent) => match shard.policy.insert(hash, weight, &mut evicted) {
-                Some(node) => {
+        } else {
+            shard
+                .policy
+                .insert(hash, weight, &mut evicted)
+                .and_then(|node| {
+                    shard.drop_evicted(&evicted);
+                    let before = evicted.len();
+                    shard.reserve_one(&mut evicted);
+                    if evicted[before..].iter().any(|e| e.id == node) {
+                        return None;
+                    }
                     let entry = Entry {
                         key: key.into(),
                         value: Arc::from(value),
@@ -173,17 +275,16 @@ impl Store {
                         version,
                         expires_at,
                     };
-                    absent.into_table().insert_unique(hash, entry, |e| e.hash);
-                    true
-                }
-                None => false,
-            },
+                    shard.table.insert_unique(hash, entry, |e| e.hash);
+                    Some(node)
+                })
         };
-        for Evicted { id, hash } in &evicted {
-            if let Ok(occupied) = shard.table.find_entry(*hash, |e| e.node == *id) {
-                occupied.remove();
-            }
-        }
+        shard.drop_evicted(&evicted);
+        // The write may have grown the policy or the table, which leaves less of the
+        // budget for entries, possibly not enough for this one.
+        let before = evicted.len();
+        shard.fit(&mut evicted);
+        let stored = kept.is_some_and(|node| evicted[before..].iter().all(|e| e.id != node));
         self.evictions
             .fetch_add(evicted.len() as u64, Ordering::Relaxed);
         if !stored {
@@ -218,10 +319,14 @@ impl Store {
         removed
     }
 
-    /// Returns the accounted bytes of all entries. It never exceeds the limit.
+    /// Returns the accounted bytes: every entry's key, value and header plus what the
+    /// tables and policies allocate. It stays within the limit outside a rebuild.
     pub fn accounted(&self) -> u64 {
         (0..self.shards.len())
-            .map(|i| self.lock(i).policy.weight())
+            .map(|i| {
+                let shard = self.lock(i);
+                shard.policy.weight() + shard.structure()
+            })
             .sum()
     }
 
@@ -257,9 +362,10 @@ impl Store {
         self.shards.len()
     }
 
-    /// Returns the accounted weight of an entry.
+    /// Returns an entry's weight: its key, its value and the value's header. Its
+    /// table slot and policy node count in the structures' allocations instead.
     pub fn weight(&self, key: &[u8], value: &[u8]) -> u64 {
-        (key.len() + value.len()) as u64 + entry_overhead()
+        (key.len() + value.len()) as u64 + ARC_HEADER
     }
 
     fn shard(&self, key: &[u8]) -> (u64, MutexGuard<'_, Shard>) {
@@ -325,18 +431,66 @@ mod tests {
         assert_eq!(store.len(), 1);
     }
 
+    /// What the store really allocates for its entries and structures. Keys and
+    /// values count by length plus the value's header, as `accounted` should.
+    fn allocated(store: &Store) -> u64 {
+        (0..store.shard_count())
+            .map(|i| {
+                let shard = store.lock(i);
+                let entries: u64 = shard
+                    .table
+                    .iter()
+                    .map(|e| (e.key.len() + e.value.len()) as u64 + ARC_HEADER)
+                    .sum();
+                entries + (shard.table.allocation_size() + shard.policy.allocation_size()) as u64
+            })
+            .sum()
+    }
+
+    fn table_bytes(store: &Store) -> usize {
+        (0..store.shard_count())
+            .map(|i| store.lock(i).table.allocation_size())
+            .sum()
+    }
+
     #[test]
     fn accounted_size_stays_under_the_limit() {
-        let store = Store::new(64 * 1024, 4);
-        let value = vec![0u8; 500];
-        for i in 0..2_000u32 {
-            store.set(&i.to_le_bytes(), &value, 0);
-            assert!(store.accounted() <= 64 * 1024);
+        for (limit, shards) in [(4u64 << 20, 4), (64 << 20, 16)] {
+            let store = Store::new(limit, shards);
+            let writes = (limit / 550 * 25) as u32;
+            for i in 0..writes {
+                let value = vec![0u8; 100 + (i as usize * 7919) % 900];
+                store.set(&i.to_le_bytes(), &value, 0);
+                if i % 1_000 == 0 || i + 1 == writes {
+                    let real = allocated(&store);
+                    assert!(
+                        real <= limit,
+                        "limit {limit}, write {i}: {real} bytes allocated"
+                    );
+                    assert_eq!(store.accounted(), real, "limit {limit}, write {i}");
+                }
+            }
+            assert!(store.evictions() > 0);
         }
-        assert!(store.evictions() > 0);
+    }
+
+    #[test]
+    fn table_stops_growing_at_steady_state() {
+        let limit = 8 << 20;
+        let store = Store::new(limit, 8);
+        let value = vec![0u8; 500];
+        let per_limit = (limit / 500) as u32;
+        let mut after_two = 0;
+        for i in 0..per_limit * 20 {
+            store.set(&i.to_le_bytes(), &value, 0);
+            if i + 1 == per_limit * 2 {
+                after_two = table_bytes(&store);
+            }
+        }
         assert_eq!(
-            store.len() as u64 * store.weight(&0u32.to_le_bytes(), &value),
-            store.accounted()
+            table_bytes(&store),
+            after_two,
+            "tables after 20 times the limit"
         );
     }
 

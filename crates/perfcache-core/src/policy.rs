@@ -234,6 +234,69 @@ impl Policy {
         self.take_back(id, evicted).is_some()
     }
 
+    /// Allocates bookkeeping for `entries` entries at once, so inserts up to that
+    /// many allocate nothing. An owner that bounds its total memory reserves when it
+    /// grows its own table, and checks the cost first with [`Policy::allocation_for`].
+    pub fn reserve(&mut self, entries: usize) {
+        self.nodes
+            .reserve_exact(entries.saturating_sub(self.nodes.len()));
+        self.free
+            .reserve_exact(entries.saturating_sub(self.free.len()));
+        self.sketch.ensure_capacity(entries);
+    }
+
+    /// Returns what [`Policy::allocation_size`] would be after `reserve(entries)`.
+    #[must_use]
+    pub fn allocation_for(&self, entries: usize) -> usize {
+        entries.max(self.nodes.capacity()) * Self::NODE_BYTES
+            + entries.max(self.free.capacity()) * size_of::<NodeId>()
+            + self.sketch.allocation_for(entries)
+    }
+
+    /// Evicts one entry to make room by count rather than weight, deciding as
+    /// admission does: the oldest window entry moves to probation and the less
+    /// frequent of it and the main area's victim is evicted. With an empty window,
+    /// the main area's least recently used entry goes. Does nothing when empty.
+    pub fn evict_one(&mut self, evicted: &mut Vec<Evicted>) {
+        let candidate = self.lists[Segment::Window as usize].head;
+        if candidate == NIL {
+            let victim = [Segment::Probation, Segment::Protected]
+                .into_iter()
+                .map(|segment| self.lists[segment as usize].head)
+                .find(|&head| head != NIL);
+            if let Some(victim) = victim {
+                self.evict_node(victim, evicted);
+            }
+            return;
+        }
+        self.unlink(candidate);
+        self.push_back(Segment::Probation, candidate);
+        let probation = self.lists[Segment::Probation as usize].head;
+        let victim = if probation == candidate {
+            self.lists[Segment::Protected as usize].head
+        } else {
+            probation
+        };
+        let loses = victim == NIL
+            || self.sketch.frequency(self.nodes[candidate as usize].hash)
+                <= self.sketch.frequency(self.nodes[victim as usize].hash);
+        self.evict_node(if loses { candidate } else { victim }, evicted);
+    }
+
+    /// Changes the maximum total weight and evicts entries until the total fits,
+    /// for an owner whose own allocations take a varying share of a fixed budget.
+    /// Evicted entries are appended to `evicted`.
+    pub fn set_capacity(&mut self, capacity: u64, evicted: &mut Vec<Evicted>) {
+        if capacity == self.capacity {
+            return;
+        }
+        self.capacity = capacity;
+        self.window_capacity = percent(capacity, WINDOW_PERCENT);
+        self.protected_capacity = percent(capacity - self.window_capacity, PROTECTED_PERCENT);
+        self.demote_protected_overflow();
+        self.evict(evicted);
+    }
+
     /// Removes a live entry. Returns `false` if the id was free.
     pub fn remove(&mut self, id: NodeId) -> bool {
         if self.live(id).is_none() {
@@ -557,5 +620,61 @@ mod tests {
         assert!(policy.is_empty());
         assert_eq!(policy.weight(), 0);
         assert!(insert(&mut policy, 9, 100).0.is_some());
+    }
+
+    #[test]
+    fn lowering_the_capacity_evicts_until_it_fits() {
+        let mut policy = Policy::new(1_000);
+        for hash in 0..10u64 {
+            insert(&mut policy, hash, 100);
+        }
+        let mut evicted = Vec::new();
+        policy.set_capacity(500, &mut evicted);
+        assert!(policy.weight() <= 500, "weight {}", policy.weight());
+        assert_eq!(policy.capacity(), 500);
+        assert_eq!(policy.len() + evicted.len(), 10);
+        let mut more = Vec::new();
+        policy.set_capacity(2_000, &mut more);
+        assert!(more.is_empty(), "raising the capacity evicts nothing");
+        assert_eq!(policy.weight() + 100 * evicted.len() as u64, 1_000);
+    }
+
+    #[test]
+    fn reserved_entries_allocate_nothing_more() {
+        let mut policy = Policy::new(u64::MAX);
+        policy.reserve(1_000);
+        let reserved = policy.allocation_size();
+        assert_eq!(policy.allocation_for(1_000), reserved);
+        assert!(policy.allocation_for(2_000) > reserved);
+        for hash in 0..1_000u64 {
+            insert(&mut policy, hash, 1);
+        }
+        assert_eq!(policy.len(), 1_000);
+        assert_eq!(policy.allocation_size(), reserved);
+    }
+
+    #[test]
+    fn evicting_by_count_keeps_frequent_entries() {
+        let mut policy = Policy::new(10_000);
+        for hash in 0..20u64 {
+            insert(&mut policy, hash, 100);
+        }
+        // Read the first ten often, so they sit in the protected segment.
+        for _ in 0..10 {
+            for hash in 0..10u64 {
+                policy.record_miss(hash);
+            }
+        }
+        for _ in 0..10 {
+            insert(&mut policy, 1_000, 100);
+            let mut evicted = Vec::new();
+            policy.evict_one(&mut evicted);
+            assert_eq!(evicted.len(), 1);
+            assert!(
+                evicted[0].hash >= 10,
+                "evicted frequent key {}",
+                evicted[0].hash
+            );
+        }
     }
 }

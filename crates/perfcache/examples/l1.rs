@@ -40,7 +40,7 @@ async fn main() {
     println!(
         "{} entry, {} of {} bytes used",
         cache.entry_count(),
-        cache.weighted_size(),
+        cache.memory_used(),
         cache.capacity()
     );
 }

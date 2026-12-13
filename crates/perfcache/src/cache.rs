@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use crate::clock::{Clock, SystemClock, nanos};
 use crate::error::LoadError;
 use crate::load::{self, Claim, Outcome};
-use crate::shard::{Lookup, NEVER, Nanos, Shard, entry_overhead};
+use crate::shard::{Lookup, NEVER, Nanos, Shard};
 use crate::weigh::Weigh;
 
 /// Default shard counts never leave a shard smaller than this many bytes.
@@ -126,7 +126,6 @@ impl<K, V, S> CacheBuilder<K, V, S> {
                 time_to_live: self.time_to_live,
                 refresh_after: self.refresh_after,
                 next_load: AtomicU64::new(0),
-                overhead: entry_overhead::<K, V>(),
             }),
         }
     }
@@ -152,8 +151,9 @@ pub enum Loaded<V> {
 /// A bounded, concurrent in-process cache with W-TinyLFU eviction.
 ///
 /// Cloning is cheap and every clone shares the same entries. Capacity is in bytes:
-/// an entry weighs its key's and value's [`Weigh`] lengths plus a fixed overhead
-/// for the cache's own bookkeeping (see [`Cache::entry_weight`]).
+/// it bounds the entries' weights, their key's and value's [`Weigh`] lengths, plus
+/// what the cache's own tables and eviction policy allocate (see
+/// [`Cache::memory_used`]).
 pub struct Cache<K, V, S = RandomState> {
     inner: Arc<Inner<K, V, S>>,
 }
@@ -167,7 +167,6 @@ struct Inner<K, V, S> {
     time_to_live: Option<Duration>,
     refresh_after: Option<Duration>,
     next_load: AtomicU64,
-    overhead: u64,
 }
 
 impl<K, V, S> Clone for Cache<K, V, S> {
@@ -343,11 +342,11 @@ where
         }
     }
 
-    /// Returns the weight an entry with this key and value would have.
+    /// Returns the weight an entry with this key and value would have: its key's
+    /// and value's [`Weigh`] lengths. Its table slot and policy node are counted in
+    /// [`Cache::memory_used`] as the cache allocates them.
     pub fn entry_weight(&self, key: &K, value: &V) -> u64 {
-        (key.weigh() as u64)
-            .saturating_add(value.weigh() as u64)
-            .saturating_add(self.inner.overhead)
+        (key.weigh() as u64).saturating_add(value.weigh() as u64)
     }
 
     /// Starts one refresh of a stale key, unless a load for it is already running.
@@ -441,9 +440,16 @@ where
 }
 
 impl<K, V, S> Cache<K, V, S> {
-    /// Returns the total weight of the entries held. It never exceeds the capacity.
+    /// Returns the total weight of the entries held.
     pub fn weighted_size(&self) -> u64 {
         self.inner.shards.iter().map(Shard::weight).sum()
+    }
+
+    /// Returns the bytes the cache uses: the entries' weights plus what its tables
+    /// and eviction policy allocate. It stays within the capacity, except briefly
+    /// while a table is rebuilt.
+    pub fn memory_used(&self) -> u64 {
+        self.inner.shards.iter().map(Shard::memory_used).sum()
     }
 
     /// Returns the number of entries held.
@@ -559,10 +565,11 @@ mod tests {
 
     #[test]
     fn refuses_entries_heavier_than_a_shard() {
-        let cache = cache(1_000);
+        // The shard's own table and sketch take part of the capacity too.
+        let cache = cache(8 * 1024);
         let small = vec![0; 10];
         assert!(cache.insert(1, small.clone()));
-        let heavy = vec![0; 1_000];
+        let heavy = vec![0; 8 * 1024];
         assert!(!cache.insert(2, heavy.clone()));
         assert!(!cache.insert(1, heavy));
         assert_eq!(
@@ -586,10 +593,13 @@ mod tests {
     }
 
     #[test]
-    fn weight_counts_key_value_and_overhead() {
+    fn weight_counts_key_and_value_and_memory_adds_the_structures() {
         let cache = cache(1 << 20);
-        let overhead = entry_overhead::<u64, Vec<u8>>();
-        assert_eq!(cache.entry_weight(&1, &vec![0; 100]), 8 + 100 + overhead);
+        assert_eq!(cache.entry_weight(&1, &vec![0; 100]), 8 + 100);
+        cache.insert(1, vec![0; 100]);
+        assert_eq!(cache.weighted_size(), 108);
+        assert!(cache.memory_used() > cache.weighted_size());
+        assert!(cache.memory_used() <= cache.capacity());
     }
 
     #[test]
@@ -603,7 +613,7 @@ mod tests {
         );
         let cache: Cache<u64, u64> = Cache::builder(10_000).shards(5).build();
         assert_eq!(cache.shard_count(), 8);
-        let total: u64 = cache.inner.shards.iter().map(|s| s.capacity()).sum();
+        let total: u64 = cache.inner.shards.iter().map(|s| s.budget()).sum();
         assert_eq!(total, 10_000);
     }
 }

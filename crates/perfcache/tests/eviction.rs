@@ -36,10 +36,11 @@ fn capacity_is_never_exceeded() {
         s.spawn(|| {
             start.wait();
             while !done.load(Ordering::Acquire) {
-                let size = cache.weighted_size();
+                // Entries plus the cache's own tables and policy, as allocated.
+                let size = cache.memory_used();
                 assert!(
                     size <= capacity,
-                    "weighted size {size} exceeds capacity {capacity}"
+                    "memory used {size} exceeds capacity {capacity}"
                 );
                 samples.fetch_add(1, Ordering::Relaxed);
             }
@@ -86,10 +87,11 @@ fn capacity_is_never_exceeded() {
     });
 
     assert!(samples.load(Ordering::Relaxed) > 0);
-    let size = cache.weighted_size();
+    let size = cache.memory_used();
     assert!(
-        size <= capacity && size > capacity / 2,
-        "final weighted size {size}"
+        size <= capacity && cache.weighted_size() > capacity / 2,
+        "final memory used {size}, weighted size {}",
+        cache.weighted_size()
     );
     let mut present = 0;
     for (key, expected) in last_written.iter().flatten() {
@@ -105,9 +107,13 @@ fn capacity_is_never_exceeded() {
 #[test]
 fn hot_keys_survive_a_one_time_scan() {
     let payload = vec![0u8; 32];
-    let probe: Cache<u64, Vec<u8>> = Cache::builder(0).build();
-    let capacity = 2_000 * probe.entry_weight(&0, &payload);
-    let cache: Cache<u64, Vec<u8>> = Cache::builder(capacity).build();
+    // A capacity of 2,000 entries, measured with the cache's tables and policy.
+    let probe: Cache<u64, Vec<u8>> = Cache::builder(1 << 30).shards(8).build();
+    for key in 0..2_000 {
+        probe.insert(key, payload.clone());
+    }
+    let capacity = probe.memory_used();
+    let cache: Cache<u64, Vec<u8>> = Cache::builder(capacity).shards(8).build();
     let read = |key: u64| {
         if cache.get(&key).is_none() {
             cache.insert(key, payload.clone());

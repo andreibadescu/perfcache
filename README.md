@@ -181,24 +181,28 @@ async fn main() {
     println!(
         "{} entry, {} of {} bytes used",
         cache.entry_count(),
-        cache.weighted_size(),
+        cache.memory_used(),
         cache.capacity()
     );
 }
 ```
 
-Expected output (the hit time varies):
+Expected output (the hit time varies, and the bytes used depend on the number of
+shards, here 32 on 6 CPUs):
 
 ```text
 1000 callers got a value from 1 load
-hit Some("profile of user:42") in 2.125µs
-1 entry, 288 of 67108864 bytes used
+hit Some("profile of user:42") in 2.833µs
+1 entry, 25045 of 67108864 bytes used
 ```
 
-- **Capacity is in bytes.** An entry weighs its key's and value's `Weigh` length
-  plus a fixed overhead for the cache's own bookkeeping (`Cache::entry_weight`).
-  Implement `Weigh` for your own types. The cache is split into shards, and one
-  entry may weigh at most a shard's share of the capacity.
+- **Capacity is in bytes.** It bounds what the cache really uses: every entry's
+  key and value by their `Weigh` length (`Cache::entry_weight`), plus the hash
+  tables and eviction bookkeeping as allocated (`Cache::memory_used`). A table
+  grows only when its live entries need it and the capacity can pay for it, so
+  the bound holds however long the cache churns. Implement `Weigh` for your own
+  types. The cache is split into shards, and one entry may weigh at most what a
+  shard has left after its own structures.
 - **Eviction** keeps frequently read keys over keys read once (W-TinyLFU). A new
   entry can be refused if it is rarer than the entry it would replace: `insert`
   then returns `false`.
@@ -252,6 +256,9 @@ invalid value exits with status 2 naming the setting:
 The HTTP port serves `/healthz`, `/readyz` (503 while draining) and `/metrics` in
 the Prometheus text format: requests by operation, hits, accounted memory against
 the limit, evictions, refused writes, invalidations, resets and bad frames.
+`--memory-limit` bounds what the server really allocates for its entries, hash
+tables and eviction bookkeeping, and the accounted memory metric reports that
+total; allocator overhead on keys and values is not counted.
 SIGTERM closes the listener and keeps answering each open connection until it
 has sent nothing for 250 ms or closes, so requests still on their way are
 answered too. Then the server exits 0, waiting at most the drain timeout.

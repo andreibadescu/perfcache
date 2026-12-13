@@ -77,12 +77,34 @@ impl FrequencySketch {
         (self.table.len() + self.doorkeeper.bits.len()) * size_of::<u64>()
     }
 
+    /// Returns what the sketch would allocate after `ensure_capacity(entries)`.
+    #[must_use]
+    pub fn allocation_for(&self, entries: usize) -> usize {
+        if entries > self.capacity && self.capacity < MAX_CAPACITY {
+            let words = clamp_capacity(entries).next_power_of_two();
+            (words + (words * DOORKEEPER_BITS_PER_ENTRY).div_ceil(64)) * size_of::<u64>()
+        } else {
+            self.allocation_size()
+        }
+    }
+
     /// Grows the sketch to at least `entries`, rounded up to a power of two.
     ///
-    /// Growing starts again from empty counters. Smaller values do nothing.
+    /// Growing keeps every estimate. Smaller values do nothing.
     pub fn ensure_capacity(&mut self, entries: usize) {
         if entries > self.capacity && self.capacity < MAX_CAPACITY {
-            *self = Self::new(clamp_capacity(entries).next_power_of_two());
+            let mut grown = Self::new(clamp_capacity(entries).next_power_of_two());
+            // Indexes are masked hashes, so under the larger mask a key lands on
+            // its old index plus a multiple of the old length. Copying the old words
+            // into every copy keeps each key's counters and doorkeeper bits.
+            for (i, word) in grown.table.iter_mut().enumerate() {
+                *word = self.table[i % self.table.len()];
+            }
+            for (i, word) in grown.doorkeeper.bits.iter_mut().enumerate() {
+                *word = self.doorkeeper.bits[i % self.doorkeeper.bits.len()];
+            }
+            grown.additions = self.additions;
+            *self = grown;
         }
     }
 
@@ -376,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn growing_resizes_and_starts_empty() {
+    fn growing_resizes_and_keeps_estimates() {
         let mut sketch = FrequencySketch::new(16);
         incremented(&mut sketch, 3, 5);
         sketch.ensure_capacity(16);
@@ -385,7 +407,7 @@ mod tests {
         assert_eq!(sketch.capacity(), 32);
         assert_eq!(sketch.table.len(), 32);
         assert_eq!(sketch.sample_size, 320);
-        assert_eq!(sketch.frequency(3), 0);
+        assert_eq!(sketch.frequency(3), 5);
     }
 
     #[test]
@@ -402,5 +424,24 @@ mod tests {
             1024 * FrequencySketch::BYTES_PER_ENTRY
         );
         assert_eq!(clamp_capacity(usize::MAX), MAX_CAPACITY);
+    }
+
+    #[test]
+    fn growing_keeps_every_estimate() {
+        let mut sketch = FrequencySketch::new(64);
+        for hash in 0..200u64 {
+            for _ in 0..(hash % 7) {
+                sketch.increment(hash.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            }
+        }
+        let before: Vec<u8> = (0..200u64)
+            .map(|h| sketch.frequency(h.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+            .collect();
+        sketch.ensure_capacity(1_000);
+        assert!(sketch.capacity() >= 1_000);
+        let after: Vec<u8> = (0..200u64)
+            .map(|h| sketch.frequency(h.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+            .collect();
+        assert_eq!(after, before);
     }
 }

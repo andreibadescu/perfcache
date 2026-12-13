@@ -303,10 +303,10 @@ impl Client {
         self.inner.l1.entry_count()
     }
 
-    /// Returns the L1 bytes in use, including per-entry overhead.
+    /// Returns the L1 bytes in use: entries plus the L1's tables and policy.
     #[must_use]
     pub fn l1_weighted_size(&self) -> u64 {
-        self.inner.l1.weighted_size()
+        self.inner.l1.memory_used()
     }
 
     /// Returns a snapshot of the client's counters.
