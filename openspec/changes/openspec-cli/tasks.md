@@ -11,6 +11,10 @@
 - [x] 2.1 Run strict validation over every change and fix what it finds
 - [x] 2.2 Verify both scenarios and update the README
 
+## Repairs
+
+- [ ] R1 Override OpenSpec's transitive `tar` 7.5.24, which has 21 HIGH advisories fixed in 8.x, with `tar` 8.1.3, so `./check security` passes
+
 ## Evidence
 
 - PASS | Checks validate the changes with OpenSpec | scripts/dev-vm run ./check at f31159c; scripts/lab run f31159c with openspec --version, node --version and ./check in a fresh lab VM | both exit 0; both print "openspec validate" results for all 7 changes, "Totals: 7 passed, 0 failed", and no "OpenSpec CLI unavailable"; openspec 2.4.1 and node v26.15.0 in the container and in the lab; 109 tests in 18 suites, no warnings
