@@ -86,5 +86,5 @@ them. Both lists start empty.
 
 #### Scenario: VM services are not exposed
 
-- **WHEN** a test server listens on all interfaces on an unlisted port in the development container, in the development VM and in the lab VM
+- **WHEN** a test server listens on an unlisted port on all interfaces in the development container, and on all interfaces and on loopback in the development VM and in the lab VM
 - **THEN** connecting from the host to that port on localhost and on the host's LAN address fails

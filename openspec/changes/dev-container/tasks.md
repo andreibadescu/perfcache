@@ -18,6 +18,10 @@
 
 - [x] 3.1 Update the README environment, Develop and Run sections, the v1 change list, the `scripts/bench` usage line and the benchmarks and delivery designs that place Docker work in the development VM
 
+## Repairs
+
+- [ ] R1 Refuse a lab VM that scripts/lab did not create or that has shared folders, refuse linked `.artifacts` folders before extracting lab output, remove private addresses from the evidence, and stop Lima from forwarding guest loopback ports by moving both VMs to their own Colima home with a Lima override
+
 ## Evidence
 
 - PASS | Clean checkout passes checks in the development container | scripts/dev-vm run: git clone of cc4584c into .artifacts/clean-cc4584c (no target folder), then ./check | exit 0; fmt, clippy, strict build, cargo deny clean, no warnings, 18 test suites with 106 tests ok; OpenSpec CLI unavailable, reported by ./check
@@ -29,4 +33,4 @@
 - PASS | Lab run uses exactly the named commit | scripts/lab run cc4584c ./check from a host with no lab VM, then colima list | clone at cc4584c76092afdfaa80df13fa9717813cb6fb7f, clean; ./check passed with 106 tests in 18 suites; exit 0; artifacts in .artifacts/lab/cc4584c76092-20261213T010011Z; perfcache-lab deleted with its data, colima list shows only default and perfcache
 - PASS | Unknown or unreachable commit is refused | with no lab VM: scripts/lab run deadbeef1234 true; scripts/lab run 9253b84 (a dangling commit from git commit-tree, on no branch) true; colima list before and after | exit 2 with "Unknown revision: deadbeef1234" and "is not reachable from HEAD."; no perfcache-lab profile before or after
 - PASS | Failed lab command still removes the VM | scripts/lab run cc4584c with a command that ends with exit 7, then colima list | scripts/lab exit 7; artifacts copied; perfcache-lab deleted with its data
-- PASS | VM services are not exposed | python3 http.server on 0.0.0.0 in the container (18080), in the perfcache VM (18081) and in the lab VM (18082); curl from the host to 127.0.0.1, LAN <host LAN address> and the guest addresses | HTTP 200 inside each; from the host 127.0.0.1 and the LAN address refused (curl 7) for all three, guest addresses 192.168.5.3 and 192.168.5.5 timed out (curl 28)
+- PASS | VM services are not exposed | python3 http.server on 0.0.0.0 in the container (18080), in the perfcache VM (18081) and in the lab VM (18082); curl from the host to 127.0.0.1, the host's LAN address and each guest's own address | HTTP 200 inside each; from the host 127.0.0.1 and the LAN address refused (curl 7) for all three, the guest addresses timed out (curl 28)

@@ -8,6 +8,15 @@
 | Docker benchmarks (`scripts/bench`), image builds, kind, final `./flow` | `perfcache-lab` VM, fresh clone of one commit | None. `.artifacts/` is copied back by the host |
 | Commit, sign, push | macOS host | Everything, as the owner |
 
+Both VMs live in a dedicated Colima home, `~/.colima-perfcache`, set by
+`scripts/colima-home`. Lima 2.x still forwards guest ports bound to loopback when
+Colima is started with `--port-forwarder none`: a server on the dev VM's
+127.0.0.1 answered on the host's 127.0.0.1, so guest code could take over host
+loopback ports. Lima reads `_lima/_config/override.yaml` from its home, so the
+scripts write one there that ignores every guest port, TCP and UDP, on every
+address. A separate home keeps that override away from the owner's other Colima
+profiles.
+
 Both scripts reach the guests through `limactl shell`, the Lima command Colima
 wraps, because `colima ssh` turns every non-zero exit status into 1.
 
@@ -71,6 +80,13 @@ wraps, because `colima ssh` turns every non-zero exit status into 1.
 - The VM is deleted when the run ends, including after failures and interrupts.
   `LAB_KEEP=1` keeps it for inspection or for several runs in a row. A later run
   reuses a kept VM and says so. `scripts/lab delete` removes it.
+- A VM is used only if it carries the marker `/etc/perfcache-lab`, written when
+  `scripts/lab` creates it, and has no shared-folder mount and no `/Users`. An
+  existing profile that fails this check is refused and left alone, because it may
+  not be ours.
+- The development container can write the checkout, so it could plant a link at
+  `.artifacts` or `.artifacts/lab`. `scripts/lab` refuses linked folders there,
+  before creating the VM and again before extracting, and extracts into a new folder.
 - `scripts/lab run` returns CMD's exit status. Its own setup errors exit 2.
 
 ## Existing VM

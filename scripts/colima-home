@@ -1,0 +1,24 @@
+# Sourced by scripts/dev-vm and scripts/lab. Both VMs live in their own Colima home,
+# so the Lima override below applies to them and to no other Colima profile.
+# Lima 2.x still forwards guest loopback ports to the host when Colima is started
+# with --port-forwarder none, so the override ignores every guest port, TCP and
+# UDP, on every address. Lima always keeps its own SSH port.
+export COLIMA_HOME="${PERFCACHE_COLIMA_HOME:-$HOME/.colima-perfcache}"
+
+# limactl shell, unlike colima ssh, returns the guest command's exit status.
+guest() { LIMA_HOME=$COLIMA_HOME/_lima limactl shell --workdir / "colima-$profile" "$@"; }
+
+# Written before every start, because Lima reads it when an instance starts.
+no_forwards() {
+    mkdir -p "$COLIMA_HOME/_lima/_config"
+    cat > "$COLIMA_HOME/_lima/_config/override.yaml" <<'YAML'
+portForwards:
+- guestIP: 127.0.0.1
+  proto: any
+  ignore: true
+- guestIP: 0.0.0.0
+  guestIPMustBeZero: false
+  proto: any
+  ignore: true
+YAML
+}

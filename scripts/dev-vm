@@ -14,8 +14,7 @@ usage() {
 command -v colima >/dev/null 2>&1 && command -v limactl >/dev/null 2>&1 ||
     fail 'Missing colima or limactl. Install Colima, which brings Lima, on the host first.'
 
-# limactl shell, unlike colima ssh, returns the guest command's exit status.
-guest() { LIMA_HOME=${COLIMA_HOME:-$HOME/.colima}/_lima limactl shell --workdir / "colima-$profile" "$@"; }
+. "$root/scripts/colima-home"
 running() { colima status --profile "$profile" >/dev/null 2>&1; }
 clone_hint='The container cannot protect it. Use a VM-local clone instead.'
 
@@ -34,6 +33,7 @@ esac
 start() {
     set -- --mount "$root:w"
     [ -z "$prefs" ] || set -- "$@" --mount "$(dirname "$prefs")"
+    no_forwards
     colima start --profile "$profile" --activate=false \
         --arch aarch64 --vm-type vz --runtime docker \
         --cpus "${PERFCACHE_VM_CPUS:-6}" --memory "${PERFCACHE_VM_MEMORY:-8}" --disk 60 \

@@ -20,14 +20,26 @@ usage() {
 command -v colima >/dev/null 2>&1 && command -v limactl >/dev/null 2>&1 ||
     fail 'Missing colima or limactl. Install Colima, which brings Lima, on the host first.'
 
-# limactl shell, unlike colima ssh, returns the guest command's exit status.
-guest() { LIMA_HOME=${COLIMA_HOME:-$HOME/.colima}/_lima limactl shell --workdir / "colima-$profile" "$@"; }
+. "$root/scripts/colima-home"
 exists() { colima list --json 2>/dev/null | grep -q "\"name\":\"$profile\""; }
 delete() { colima delete --profile "$profile" --force --data; }
+# A VM is used only if this script created it (marker) and it has no shared folders.
+share_free() {
+    guest sh -c 'test -f /etc/perfcache-lab && test ! -e /Users &&
+        test -z "$(findmnt -rn -t virtiofs,9p,fuse.sshfs,nfs,nfs4,cifs,smb3)"'
+}
+# Lab output lands in .artifacts/lab, which must be a real folder: host tar would
+# follow a link planted in the checkout to somewhere else.
+artifacts() {
+    for dir in "$root/.artifacts" "$root/.artifacts/lab"; do
+        [ ! -L "$dir" ] || fail "Refusing the linked folder $dir."
+    done
+}
 
 # No mounts at all, no network address, no port forwarding, no SSH agent.
 # Outbound access stays on for packages, crates and images.
 start() {
+    no_forwards
     colima start --profile "$profile" --activate=false \
         --arch aarch64 --vm-type vz --runtime docker \
         --cpus "${PERFCACHE_LAB_CPUS:-6}" --memory "${PERFCACHE_LAB_MEMORY:-10}" --disk 40 \
@@ -44,13 +56,20 @@ run() {
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     name=$(printf '%.12s' "$sha")-$stamp
 
-    trap '[ "${LAB_KEEP:-0}" = 1 ] || delete' EXIT
-    trap 'exit 130' INT TERM
+    artifacts
     if exists; then
-        echo "Reusing the kept lab VM $profile." >&2
+        # Not deleted on refusal: it may not be ours.
         colima status --profile "$profile" >/dev/null 2>&1 || start
+        share_free || fail "The existing $profile VM was not created by scripts/lab or has shared folders. Inspect it, then remove it with colima delete --profile $profile."
+        echo "Reusing the kept lab VM $profile." >&2
+        trap '[ "${LAB_KEEP:-0}" = 1 ] || delete' EXIT
+        trap 'exit 130' INT TERM
     else
+        trap '[ "${LAB_KEEP:-0}" = 1 ] || delete' EXIT
+        trap 'exit 130' INT TERM
         start
+        guest sudo touch /etc/perfcache-lab
+        share_free || fail "The new $profile VM has shared folders."
     fi
 
     # Provision with the scripts of the commit under test.
@@ -81,7 +100,9 @@ echo "Lab clone $dir at $2" >&2
 
     # Host tar refuses absolute paths, .. and extraction through symlinks.
     out=$root/.artifacts/lab/$name
-    mkdir -p "$out"
+    artifacts
+    mkdir -p "$root/.artifacts/lab"
+    mkdir "$out"
     guest sh -c 'cd "$HOME/perfcache-runs/$1" && mkdir -p .artifacts && tar -C .artifacts -cf - .' sh "$name" |
         /usr/bin/tar -xf - -C "$out"
     echo "Lab artifacts: $out" >&2

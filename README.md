@@ -46,7 +46,10 @@ v1 is planned as five OpenSpec changes, built in this order:
 
 Work happens in two ARM64 Colima VMs. The host only drives Colima and Git, and
 commits, signs and pushes. Colima, which brings Lima, must be installed on the
-host. Neither VM touches the `default` profile or the host Docker context.
+host. Both VMs live in their own Colima home, `~/.colima-perfcache`, so they leave
+`~/.colima`, its `default` profile and the host Docker context alone. A Lima
+override there, written by the scripts, turns off port forwarding: Colima's
+`--port-forwarder none` alone still lets Lima 2.x forward guest loopback ports.
 
 | VM | Used for | Shared with the host |
 | --- | --- | --- |
@@ -81,22 +84,25 @@ Each development container:
 
 `scripts/dev-vm` refuses a checkout whose `.git` is a pointer file, or whose
 configured preferences file is not visible in the VM, and names a VM-local clone
-as the alternative.
+as the alternative. `scripts/lab` uses an existing `perfcache-lab` VM only if it
+created it and the VM has no shared folders, and it refuses a linked `.artifacts`
+folder rather than extracting lab output through it.
 
 Isolation, and how to check it:
 
 - The container cannot write Git metadata and has no privileges:
   `scripts/dev-vm run sh -c 'id -u; grep -E "^(CapEff|CapBnd|NoNewPrivs)" /proc/self/status; touch .git/probe'`
   prints 501, two zero capability sets, `NoNewPrivs: 1` and `Read-only file system`.
-- Nothing builds directly in the VM: `colima ssh --profile perfcache -- sh -c "cd '$PWD' && ./check"`
+- Nothing builds directly in the VM: `COLIMA_HOME=~/.colima-perfcache colima ssh --profile perfcache -- sh -c "cd '$PWD' && ./check"`
   stops with `Missing STARTER_WORKSPACE=1`, as `./check` does on the host.
 - The lab VM shares nothing: `scripts/lab run HEAD findmnt -rn -t virtiofs,9p,fuse.sshfs`
   prints nothing.
 - Neither VM has a network address or forwards ports. A server listening on all
-  interfaces in the container or in either VM is unreachable from the host on
-  `127.0.0.1` and on the host's LAN address. Outbound access stays on for downloads.
+  interfaces in the container or in either VM, or on loopback in either VM, is
+  unreachable from the host on `127.0.0.1` and on the host's LAN address. Outbound
+  access stays on for downloads.
 
-Colima still forwards each VM's own Docker socket to `~/.colima/PROFILE/docker.sock`
+Colima still forwards each VM's own Docker socket to `~/.colima-perfcache/PROFILE/docker.sock`
 on the host. Nothing on the host needs it.
 
 ## Develop
