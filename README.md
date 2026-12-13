@@ -399,39 +399,43 @@ the VM sees a generic CPU), the VM, Docker, the image digests and the limits.
   after 4,000,000 warm-up requests, replayed with cache-aside at 512 MiB and 1 GiB.
   It touches about 2 million keys, about 2 GiB of data, so every target evicts. The
   report shows the trace's ceiling (every key's first read misses) and marks a
-  target that did not fill its limit. Every target gets the same total budget.
-  perfcache's L2 gets half of it and each of its 4 L1 caches an eighth, so the near
-  caches get no free memory. A write a full target refuses with an out-of-memory
-  error counts as not stored.
+  target that did not fill its limit. Every target gets the same total budget, so
+  perfcache's near caches get no free memory: each of its 4 L1 caches gets 1/32
+  of it (`BENCH_L1_SHARE`) and its L2 the remaining 88%. A write a full target
+  refuses with an out-of-memory error counts as not stored.
 
 ### Results
 
-From one reviewed full run at commit 6858a52 on 2026-12-13, on an Apple M4 Pro
+From one reviewed full run at commit 4c1fa2c on 2026-12-13, on an Apple M4 Pro
 with 24 GiB (lab VM with 6 CPUs and 10 GiB).
 
 | Target | p50 µs | p99 µs | p999 µs | Data source calls per expiry | Hit rate at 512 MiB | Hit rate at 1 GiB |
 | --- | --- | --- | --- | --- | --- | --- |
-| perfcache | 1.5 | 107.5 | 210.7 | 4 | 72.74% | 75.71% |
-| Redis | 56.9 | 102.5 | 212.5 | 1,000 | 74.81% | 79.90% |
-| Valkey | 57.0 | 110.6 | 352.0 | 1,000 | 74.86% | 79.92% |
-| Dragonfly | 75.6 | 194.3 | 1515.5 | 1,000 | 75.77% | 80.43% |
+| perfcache | 1.7 | 112.6 | 368.4 | 4 | 75.16% | 78.25% |
+| Redis | 58.0 | 95.4 | 314.6 | 1,000 | 74.81% | 79.90% |
+| Valkey | 57.5 | 92.1 | 211.2 | 1,000 | 74.86% | 79.93% |
+| Dragonfly | 71.4 | 137.3 | 732.7 | 1,000 | 75.79% | 80.45% |
 
 The trace's ceiling is 81.43%: no cache can do better.
 
 - **Latency:** every target sustained 30,000 requests/s with no errors. 58% of
-  perfcache's reads were answered in process, which puts its p50 at 1.5 µs. The
-  harness's own cost of starting a network request was 14 to 16 µs at p50 for every
+  perfcache's reads were answered in process, which puts its p50 at 1.7 µs. The
+  harness's own cost of starting a network request was 14 to 17 µs at p50 for every
   target, so network latencies are compared on equal terms. perfcache's p99 and
   p999 come from its L2 misses, which take a network round trip like any server's,
-  and are level with Redis.
+  and are close to Redis and Valkey.
 - **Stampede:** perfcache called the data source once per application instance,
   4 times per expiry. Plain cache-aside called it once per reader, 1,000 times.
-- **Hit rate per MB:** under memory pressure perfcache trails: 72.74% at 512 MiB
-  and 75.71% at 1 GiB, against 74.81% and 79.90% for Redis. Half its budget goes
-  to 4 L1 caches that hold the same hot keys, so its L2 has half the memory Redis
-  has, and every entry is accounted at worst-case overhead. Dragonfly refused about
-  1.6 million writes at 512 MiB rather than evict, which acts like admission
-  control, and reached the best hit rate at both limits.
+- **Hit rate per MB:** perfcache beats Redis and Valkey at 512 MiB, 75.16% against
+  74.81%, and trails them at 1 GiB, 78.25% against 79.90%. Its eviction policy
+  keeps the right keys, but every entry costs more memory than in Redis, and the
+  L1 caches repeat the hottest keys. Dragonfly refused about 1.7 million writes at
+  512 MiB rather than evict, which acts like admission control, and reached the
+  best hit rate at both limits.
+- **Splitting the budget:** giving each L1 an eighth of the budget, as earlier runs
+  did, cost about 2.5 points at both limits. A larger L1 answers more reads in
+  process; a larger L2 holds more distinct keys. The measurement behind the 1/32
+  default is in `openspec/` under the `memory-efficiency` change.
 
 ### Limits
 
@@ -445,8 +449,8 @@ The trace's ceiling is 81.43%: no cache can do better.
   limits are 512 MiB and 1 GiB.
 - The hit-rate trace is one static Zipf distribution. Workloads whose hot set
   shifts, or with scans, favour different policies.
-- perfcache's L1 and L2 split of the budget is a deployment choice; the report
-  uses half for the L1 caches.
+- perfcache's L1 and L2 split of the budget is a deployment choice. The report
+  uses 1/32 per L1 for hit rate; the latency suite gives each L1 32 MiB.
 - perfcache's client caches in process. The other targets are used without
   client-side caching, so every read is a network round trip. Their stampede
   numbers are for plain cache-aside. A client with a lock or single-flight would
