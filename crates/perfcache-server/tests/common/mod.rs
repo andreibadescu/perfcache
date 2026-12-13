@@ -1,14 +1,11 @@
-//! A raw protocol client and server launchers shared by the scenario tests.
+//! A raw protocol client and test settings, shared with the `perfcache-cli` scenario tests.
 #![expect(
     clippy::unwrap_used,
     reason = "test helpers fail the test on any setup error"
 )]
 #![allow(dead_code)]
 
-use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use perfcache_core::protocol::{self, DEFAULT_MAX_FRAME, Decoded, Frame, PROTOCOL_VERSION};
@@ -117,81 +114,4 @@ pub(crate) fn metric(body: &str, name: &str) -> u64 {
     body.lines()
         .find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
         .unwrap_or_else(|| panic!("no metric {name}"))
-}
-
-/// A server process whose standard error lines arrive on a channel.
-pub(crate) struct Process {
-    pub child: Child,
-    pub addr: SocketAddr,
-    pub http_addr: SocketAddr,
-    pub log: mpsc::Receiver<String>,
-}
-
-impl Process {
-    pub(crate) fn start(args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_perfcache-server"))
-            .args(["--listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0"])
-            .args(args)
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start perfcache-server");
-        let stderr = child.stderr.take().unwrap();
-        let (sender, log) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut process = Self {
-            child,
-            addr: ([0, 0, 0, 0], 0).into(),
-            http_addr: ([0, 0, 0, 0], 0).into(),
-            log,
-        };
-        // A panic from here on drops the process, which kills the child.
-        let first = process
-            .log
-            .recv_timeout(Duration::from_secs(10))
-            .expect("startup log line");
-        let addresses: Vec<SocketAddr> = first
-            .split_whitespace()
-            .filter_map(|word| word.trim_end_matches(',').parse().ok())
-            .collect();
-        let [addr, http_addr] = addresses[..] else {
-            panic!("no addresses in {first:?}")
-        };
-        process.addr = addr;
-        process.http_addr = http_addr;
-        process
-    }
-
-    /// Waits for a log line containing `text`.
-    pub(crate) fn expect_log(&self, text: &str) -> String {
-        loop {
-            let line = self
-                .log
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap_or_else(|_| panic!("no log line with {text:?}"));
-            if line.contains(text) {
-                return line;
-            }
-        }
-    }
-
-    pub(crate) fn signal(&self, name: &str) {
-        let status = Command::new("kill")
-            .args([&format!("-{name}"), &self.child.id().to_string()])
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }

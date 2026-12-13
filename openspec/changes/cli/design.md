@@ -39,7 +39,10 @@
   failed requests, the read hit ratio and latency percentiles, timed from send to
   reply. It is closed-loop, so a stalled server lowers the rate rather than showing
   as latency. The output says so, and the lab benchmark stays the measurement of
-  record. A lost connection or an error reply stops the run with status 3.
+  record. A `--value-size` above the server's limit fails before the load starts.
+  Error replies count as failed requests, and bench exits 3 after its report. A
+  lost connection or a reply that misses the timeout stops every connection and
+  exits 3 without a report.
 - **Tests.** The process-level server scenarios move to the CLI package and run
   `perfcache server`, because Cargo exposes a binary only to its own package's
   tests. They reuse the server's raw test client through

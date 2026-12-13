@@ -276,6 +276,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "perfcache-cli"
+version = "0.1.0"
+dependencies = [
+ "hdrhistogram",
+ "perfcache-core",
+ "perfcache-server",
+ "tokio",
+]
+
+[[package]]
 name = "perfcache-core"
 version = "0.1.0"
 dependencies = [

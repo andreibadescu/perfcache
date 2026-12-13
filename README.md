@@ -284,7 +284,7 @@ copies. Run the example against a server started as above:
 ```rust
 //! Two clients share one L2 server: a write through one removes the other's stale copy.
 //!
-//! Needs a running `perfcache-server` at `PERFCACHE_SERVER` (default 127.0.0.1:7470).
+//! Needs a running `perfcache server` at `PERFCACHE_SERVER` (default 127.0.0.1:7470).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -305,7 +305,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let b = Client::start(ClientConfig::new(server));
     for client in [&a, &b] {
         if !client.wait_connected(Duration::from_secs(2)).await {
-            return Err("no perfcache-server reachable at PERFCACHE_SERVER".into());
+            return Err("no perfcache server reachable at PERFCACHE_SERVER".into());
         }
     }
 

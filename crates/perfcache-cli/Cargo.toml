@@ -1,0 +1,25 @@
+[package]
+name = "perfcache-cli"
+description = "The perfcache command: run the L2 server, read and write keys, show metrics and load-test a server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "perfcache"
+path = "src/main.rs"
+# The perfcache library documents itself under the same name.
+doc = false
+
+[dependencies]
+hdrhistogram = { workspace = true }
+perfcache-core.workspace = true
+perfcache-server = { path = "../perfcache-server" }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

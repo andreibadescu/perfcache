@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use common::{Process, Raw, config, http_get, metric};
+use common::{Raw, config, http_get, metric};
 use perfcache_core::protocol::{ErrorCode, Frame, Reply, Status};
 use perfcache_server::Server;
 
@@ -189,54 +189,6 @@ async fn oversized_value_is_rejected() {
     );
     let (_, body) = http_get(server.http_addr(), "/metrics").await;
     assert_eq!(metric(&body, "perfcache_value_too_large_total"), 1);
-}
-
-#[test]
-fn malformed_frame_closes_only_that_connection() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let process = Process::start(&[]);
-    runtime.block_on(async {
-        let mut healthy = Raw::ready(process.addr, true).await;
-        let mut bad = Raw::ready(process.addr, false).await;
-        bad.send_bytes(&[6, 0, 0, 0, 0x7E, 0, 1, 0, 0, 0]).await;
-        let closing = bad.recv().await.expect("error frame");
-        assert!(matches!(
-            closing.frame,
-            Frame::Error {
-                code: ErrorCode::BAD_REQUEST,
-                ..
-            }
-        ));
-        assert!(bad.recv().await.is_none(), "the bad connection is closed");
-        assert!(
-            process
-                .expect_log("unknown opcode 0x7e")
-                .contains("closing after bad frame")
-        );
-
-        let mut huge = Raw::ready(process.addr, false).await;
-        huge.send_bytes(&(64u32 << 20).to_le_bytes()).await;
-        assert!(
-            huge.recv()
-                .await
-                .is_some_and(|d| matches!(d.frame, Frame::Error { .. }))
-        );
-        assert!(huge.recv().await.is_none());
-        assert!(
-            process
-                .expect_log("exceeds the limit")
-                .contains("frame length 67108864")
-        );
-
-        assert_eq!(
-            reply(healthy.call(5, &set(b"k", b"v", 0)).await).status,
-            Status::Ok
-        );
-        assert_eq!(
-            reply(healthy.call(6, &Frame::Get { key: b"k".to_vec() }).await).value,
-            b"v"
-        );
-    });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

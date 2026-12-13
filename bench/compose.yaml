@@ -25,7 +25,7 @@ services:
     # The release binary built in the VM, on the same Ubuntu release as the VM.
     image: ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 # noble-20261110
     volumes: ["${BENCH_BIN_DIR:?}:/bench:ro"]
-    command: ["sh", "-c", "${BENCH_BREAK_PERFCACHE:-} exec /bench/perfcache-server --memory-limit ${BENCH_MAXMEMORY_MI:-1536}Mi --max-value-size 64Ki --shards 16"]
+    command: ["sh", "-c", "${BENCH_BREAK_PERFCACHE:-} exec /bench/perfcache server --memory-limit ${BENCH_MAXMEMORY_MI:-1536}Mi --max-value-size 64Ki --shards 16"]
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7471 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
 

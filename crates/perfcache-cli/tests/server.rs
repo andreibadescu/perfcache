@@ -1,12 +1,31 @@
-//! Scenarios that need the server as a process: shutdown, configuration and health.
+//! Scenarios that need `perfcache server` as a process: shutdown, configuration,
+//! health and bad input.
 
+#[path = "../../perfcache-server/tests/common/mod.rs"]
 mod common;
+mod support;
 
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use common::{Process, Raw, http_get, metric};
-use perfcache_core::protocol::{Decoded, Frame, Status, encode};
+use common::{Raw, http_get, metric};
+use perfcache_core::protocol::{Decoded, ErrorCode, Frame, Reply, Status, encode};
+use support::{BIN, Process};
+
+fn set(key: &[u8], value: &[u8], ttl_ms: u64) -> Frame {
+    Frame::Set {
+        key: key.to_vec(),
+        value: value.to_vec(),
+        ttl_ms,
+    }
+}
+
+fn reply(frame: Frame) -> Reply {
+    match frame {
+        Frame::Reply(reply) => reply,
+        other => panic!("expected a reply, got {other:?}"),
+    }
+}
 
 #[test]
 fn sigterm_drains_in_flight_requests() {
@@ -211,7 +230,8 @@ fn readiness_drops_while_draining_and_the_timeout_is_enforced() {
 #[test]
 fn invalid_configuration_exits_with_the_setting_name() {
     let run = |args: &[&str], env: &[(&str, &str)]| {
-        Command::new(env!("CARGO_BIN_EXE_perfcache-server"))
+        Command::new(BIN)
+            .arg("server")
             .args(args)
             .envs(env.iter().copied())
             .output()
@@ -226,5 +246,67 @@ fn invalid_configuration_exits_with_the_setting_name() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("invalid setting shards"));
     let output = run(&["--help"], &[]);
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PERFCACHE_MEMORY_LIMIT"));
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.starts_with("Usage: perfcache server"), "{help}");
+    for setting in [
+        "--listen",
+        "--http-listen",
+        "--memory-limit",
+        "--max-value-size",
+        "--max-frame",
+        "--drain-timeout",
+        "--invalidation-queue",
+        "--shards",
+        "PERFCACHE_MEMORY_LIMIT",
+    ] {
+        assert!(help.contains(setting), "{setting} missing from {help}");
+    }
+}
+
+#[test]
+fn malformed_frame_closes_only_that_connection() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start(&[]);
+    runtime.block_on(async {
+        let mut healthy = Raw::ready(process.addr, true).await;
+        let mut bad = Raw::ready(process.addr, false).await;
+        bad.send_bytes(&[6, 0, 0, 0, 0x7E, 0, 1, 0, 0, 0]).await;
+        let closing = bad.recv().await.expect("error frame");
+        assert!(matches!(
+            closing.frame,
+            Frame::Error {
+                code: ErrorCode::BAD_REQUEST,
+                ..
+            }
+        ));
+        assert!(bad.recv().await.is_none(), "the bad connection is closed");
+        assert!(
+            process
+                .expect_log("unknown opcode 0x7e")
+                .contains("closing after bad frame")
+        );
+
+        let mut huge = Raw::ready(process.addr, false).await;
+        huge.send_bytes(&(64u32 << 20).to_le_bytes()).await;
+        assert!(
+            huge.recv()
+                .await
+                .is_some_and(|d| matches!(d.frame, Frame::Error { .. }))
+        );
+        assert!(huge.recv().await.is_none());
+        assert!(
+            process
+                .expect_log("exceeds the limit")
+                .contains("frame length 67108864")
+        );
+
+        assert_eq!(
+            reply(healthy.call(5, &set(b"k", b"v", 0)).await).status,
+            Status::Ok
+        );
+        assert_eq!(
+            reply(healthy.call(6, &Frame::Get { key: b"k".to_vec() }).await).value,
+            b"v"
+        );
+    });
 }

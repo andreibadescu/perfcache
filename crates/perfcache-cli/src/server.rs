@@ -1,4 +1,4 @@
-//! `perfcache-server`: run the L2 server until SIGTERM or SIGINT.
+//! `perfcache server`: run the L2 server until SIGTERM or SIGINT.
 
 use std::process::ExitCode;
 
@@ -6,19 +6,20 @@ use perfcache_server::log::log;
 use perfcache_server::{Config, Server};
 use tokio::signal::unix::{SignalKind, signal};
 
-fn main() -> ExitCode {
-    let config =
-        match Config::from_sources(std::env::args().skip(1), |name| std::env::var(name).ok()) {
-            Ok(Some(config)) => config,
-            Ok(None) => {
-                print!("{}", Config::usage());
-                return ExitCode::SUCCESS;
-            }
-            Err(e) => {
-                log("error", &e.to_string());
-                return ExitCode::from(2);
-            }
-        };
+/// Runs the server with these settings. Exits 0 after a drain, 1 if it cannot
+/// listen and 2 for an invalid setting.
+pub(crate) fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
+    let config = match Config::from_sources(args, |name| std::env::var(name).ok()) {
+        Ok(Some(config)) => config,
+        Ok(None) => {
+            print!("{}", Config::usage());
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            log("error", &e.to_string());
+            return ExitCode::from(2);
+        }
+    };
     // available_parallelism honours a container's CPU quota, so the runtime does not
     // start more busy threads than the quota allows and get throttled.
     let threads = std::thread::available_parallelism().map_or(1, usize::from);

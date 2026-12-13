@@ -154,7 +154,7 @@ impl Config {
     #[must_use]
     pub fn usage() -> String {
         let mut text = String::from(
-            "Usage: perfcache-server [--setting value]...\n\nEach setting can also come from its environment variable.\n\n",
+            "Usage: perfcache server [--setting value]...\n\nEach setting can also come from its environment variable.\n\n",
         );
         for s in SETTINGS {
             let _ = writeln!(text, "  --{:<20} {:<30} {}", s.flag, s.env, s.help);
@@ -254,8 +254,12 @@ fn error(setting: &str, message: &str) -> ConfigError {
     }
 }
 
-/// Parses `1024`, `64Ki`, `512Mi` or `2Gi`.
-fn parse_bytes(value: &str) -> Result<u64, String> {
+/// Parses a size such as `1024`, `64Ki`, `512Mi` or `2Gi`.
+///
+/// # Errors
+///
+/// Returns a message for a malformed or overflowing size.
+pub fn parse_bytes(value: &str) -> Result<u64, String> {
     let (digits, shift) = match value {
         v if v.ends_with("Ki") => (&v[..v.len() - 2], 10),
         v if v.ends_with("Mi") => (&v[..v.len() - 2], 20),
@@ -270,8 +274,12 @@ fn parse_bytes(value: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{value:?} is too large"))
 }
 
-/// Parses `500ms`, `10s` or `2m`.
-fn parse_duration(value: &str) -> Result<Duration, String> {
+/// Parses a duration such as `500ms`, `10s` or `2m`.
+///
+/// # Errors
+///
+/// Returns a message for a malformed or overflowing duration.
+pub fn parse_duration(value: &str) -> Result<Duration, String> {
     let bad = || format!("{value:?} is not a duration such as 500ms, 10s or 2m");
     let (digits, unit) = value
         .find(|c: char| !c.is_ascii_digit())
