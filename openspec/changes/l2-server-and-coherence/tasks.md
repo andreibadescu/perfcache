@@ -27,6 +27,7 @@
 ## Repairs
 
 - [x] R1 End fetch registrations when a request is cancelled, and detect connections that die without closing by sending heartbeats
+- [x] R2 Clear L1 on a client's first connection too, so values loaded during a startup outage cannot outlive writes made before it connected
 
 ## Evidence
 
@@ -44,3 +45,4 @@
 - PASS | Misses go to the loader during an outage | scripts/dev-vm run cargo test -p perfcache --test coherence outage_serves_l1_calls_loaders_and_reconnect_clears_l1 | with L2 down, 50 concurrent get_or_load calls for a new key ran the loader once and all returned its value with no error; the value was cached in L1 only
 - PASS | Reconnect clears L1 | scripts/dev-vm run cargo test -p perfcache --test coherence outage_serves_l1_calls_loaders_and_reconnect_clears_l1, 3 runs | server restarted on the same port: B reconnected 0.7-1.2 s later (limit 2 s), metrics.reconnects 1, L1 entry count 0, and reads went to the new, empty server. Not clearing on reconnect fails the test
 - PASS | R1 | self-review found that a cancelled get or set left its fetch registration behind, and that a server that stopped answering without closing the socket was never replaced. cargo test -p perfcache --lib dropped_registration_is_ended and --test coherence connection_that_stops_answering_is_replaced, 3 runs | dropping a registration now ends it, which the unit test checks and which fails without the Drop. With the proxy stalled, B noticed in 3.01 s (heartbeat 1 s, timeout 1 s), kept serving L1, reconnected once unstalled and cleared L1; without the heartbeat it never notices
+- PASS | R2 | independent final review of 7693746 (blocker F1) found that only connections after the first cleared L1, so a value loaded with version 0 while the client started during an outage survived a write made before it connected. cargo test -p perfcache --test coherence first_connection_after_a_cold_start_outage_clears_l1, then the whole coherence suite 3 times | before the fix A still served "loaded" after connecting (left Some("loaded"), right None); after it A drops the version-0 copy on its first connection and reads "new" from L2; reconnects are still counted only after the first connection; 7 of 7 coherence tests pass in 3 runs; ./check passes with 108 tests

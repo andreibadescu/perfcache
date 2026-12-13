@@ -90,7 +90,8 @@ counts but much harder to build. v1 uses sharded locks and measures. The
 - **`get_or_load`.** L1 miss, then L2 `GET`, then the application loader. A
   loaded value is written to L2 and cached with the `SET` version. If L2 is
   unreachable the value is cached in L1 only, with version 0, so any later
-  invalidation removes it and reconnecting clears it.
+  invalidation removes it and the next established connection clears it. That
+  includes a client's first connection, when it started during an outage.
 
 ## Recovery when state is lost
 

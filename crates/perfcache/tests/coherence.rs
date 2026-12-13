@@ -327,6 +327,50 @@ async fn outage_serves_l1_calls_loaders_and_reconnect_clears_l1() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_connection_after_a_cold_start_outage_clears_l1() {
+    // A starts while nothing listens on its address, so its loads are cached in
+    // L1 only, with version 0.
+    let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a_addr = reserved.local_addr().unwrap();
+    drop(reserved);
+    let a = Client::start(ClientConfig::new(a_addr.to_string()));
+    let loaded = a
+        .get_or_load(b"k", |_| async {
+            Ok::<_, std::io::Error>(b"loaded".to_vec())
+        })
+        .await
+        .unwrap();
+    assert_eq!(&*loaded, b"loaded");
+    assert!(!a.metrics().connected);
+
+    // B overwrites the key before A has ever connected, so A never sees that
+    // invalidation.
+    let server = server().await;
+    let b = client(server.addr(), None).await;
+    b.set(b"k", &b"new"[..], None).await.unwrap();
+
+    // Only now does A's address lead to the server.
+    let listener = TcpListener::bind(a_addr).await.unwrap();
+    let upstream = server.addr();
+    tokio::spawn(async move {
+        while let Ok((mut downstream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                if let Ok(mut up) = TcpStream::connect(upstream).await {
+                    let _ = tokio::io::copy_bidirectional(&mut downstream, &mut up).await;
+                }
+            });
+        }
+    });
+    assert!(a.wait_connected(Duration::from_secs(5)).await, "A connects");
+    assert_eq!(
+        a.cached(b"k"),
+        None,
+        "the version-0 copy is dropped on connect"
+    );
+    assert_eq!(a.get(b"k").await.unwrap().as_deref(), Some(&b"new"[..]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn connection_that_stops_answering_is_replaced() {
     let server = server().await;
     let proxy = Proxy::start(server.addr()).await;

@@ -101,9 +101,10 @@ pub(crate) async fn supervise(
             Ok((stream, leftover)) => {
                 failures = 0;
                 let Some(inner) = weak.upgrade() else { return };
+                // Invalidations may have been missed while disconnected, including
+                // before the first connection, when loads were cached with version 0.
+                inner.coherence.reset(&inner.l1);
                 if connected_before {
-                    // Invalidations may have been missed while disconnected.
-                    inner.coherence.reset(&inner.l1);
                     inner.metrics.inc(&inner.metrics.reconnects);
                 }
                 connected_before = true;
