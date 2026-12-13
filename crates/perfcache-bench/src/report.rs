@@ -62,7 +62,12 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
         }
     }
     results.sort_by_key(order);
-    let failed = |r: &Value| r.get("failed").and_then(Value::as_str).map(str::to_owned);
+    // Reasons quote container logs, whose "service | line" prefix would split a table cell.
+    let failed = |r: &Value| {
+        r.get("failed")
+            .and_then(Value::as_str)
+            .map(|reason| reason.replace('|', "/"))
+    };
     let failures: Vec<&Value> = results.iter().filter(|r| failed(r).is_some()).collect();
     let suite = |name: &'static str| results.iter().filter(move |r| text(r, "suite") == name);
 
@@ -216,4 +221,37 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
         );
     }
     Ok((out, failures.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render;
+
+    #[test]
+    fn failure_reasons_keep_every_table_row_aligned() {
+        let dir = std::env::temp_dir().join(format!("perfcache-report-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for suite in ["latency", "stampede", "efficiency"] {
+            let result = serde_json::json!({
+                "target": "valkey",
+                "suite": suite,
+                "failed": "container exited (3); logs: valkey-1  | broken on purpose",
+            });
+            std::fs::write(dir.join(format!("valkey-{suite}.json")), result.to_string()).unwrap();
+        }
+        let rendered = render(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (report, failures) = rendered.unwrap();
+
+        assert_eq!(failures, 3);
+        let tables = report.split("\n\n").filter(|block| block.starts_with('|'));
+        for table in tables {
+            let columns: Vec<usize> = table.lines().map(|row| row.matches('|').count()).collect();
+            assert!(
+                columns.iter().all(|&c| c == columns[0]),
+                "misaligned table:\n{table}"
+            );
+        }
+        assert!(report.contains("valkey-1  / broken on purpose"));
+    }
 }
