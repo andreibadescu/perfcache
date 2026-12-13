@@ -60,6 +60,9 @@ tar -c $inputs | docker build --quiet --file devenv/Dockerfile --tag "$tag" -
 # Every command gets a new container: the VM user, no capabilities, no new
 # privileges, a read-only root and a tmpfs /tmp. The checkout is the only
 # writable host path. .git and the preferences are mounted read-only over it.
+# The shared folder sometimes reports the checkout or .git as owned by root for a
+# moment, and Git then refuses the repository as dubiously owned. Exactly this
+# checkout is marked safe; its .git is read-only in the container anyway.
 in_container() {
     running || fail "VM $profile is not running. Run scripts/dev-vm up."
     guest sh -c 'root=$1 inputs=$2 prefs=$3 tty=$4; shift 4'"$guest_lib"'
@@ -76,6 +79,7 @@ exec docker run --rm --interactive $tty --init --hostname perfcache-dev \
     --mount "type=bind,src=$root/.git,dst=$root/.git,readonly" \
     ${prefs_mount:+"--mount=$prefs_mount"} \
     --env "CARGO_HOME=$root/target/cargo-home" --env "TRIVY_CACHE_DIR=$root/target/trivy-cache" \
+    --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env "GIT_CONFIG_VALUE_0=$root" \
     --workdir "$root" "$tag" "$@"
 ' sh "$root" "$inputs" "$prefs" "$@"
 }
