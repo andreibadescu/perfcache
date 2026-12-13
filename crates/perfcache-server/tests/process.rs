@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::{Process, Raw, http_get, metric};
-use perfcache_core::protocol::{Frame, Status, encode};
+use perfcache_core::protocol::{Decoded, Frame, Status, encode};
 
 #[test]
 fn sigterm_drains_in_flight_requests() {
@@ -64,6 +64,77 @@ fn sigterm_drains_in_flight_requests() {
     );
     assert!(std::net::TcpStream::connect(http_addr).is_err());
     process.expect_log("all connections drained");
+}
+
+#[test]
+fn requests_arriving_during_the_drain_are_answered() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut process = Process::start(&["--drain-timeout", "5s"]);
+    let (addr, http_addr) = (process.addr, process.http_addr);
+    let signalled = runtime.block_on(async {
+        let mut client = Raw::ready(addr, false).await;
+        let mut idle = Raw::ready(addr, false).await;
+        let mut halves = [Vec::new(), Vec::new()];
+        for id in 1..=5_000u32 {
+            let frame = if id % 2 == 0 {
+                Frame::Set {
+                    key: format!("k{id}").into_bytes(),
+                    value: vec![b'v'; 200],
+                    ttl_ms: 0,
+                }
+            } else {
+                Frame::Get {
+                    key: format!("k{}", id - 1).into_bytes(),
+                }
+            };
+            encode(id, &frame, &mut halves[usize::from(id > 2_500)]).unwrap();
+        }
+        let mut answered = std::collections::HashSet::new();
+        let mut record = |decoded: Decoded| {
+            if let Frame::Reply(reply) = decoded.frame {
+                // Even ids are writes. Odd ids read the key written just before, except k0.
+                if decoded.request_id.is_multiple_of(2) || decoded.request_id > 1 {
+                    assert_eq!(reply.status, Status::Ok, "request {}", decoded.request_id);
+                }
+                answered.insert(decoded.request_id);
+            }
+        };
+
+        client.send_bytes(&halves[0]).await;
+        for _ in 0..2_500 {
+            record(client.recv().await.expect("a reply to the first half"));
+        }
+        process.signal("TERM");
+        let signalled = Instant::now();
+        // The second half leaves the client only after the drain has started and
+        // the connection has had time to act on it.
+        while http_get(http_addr, "/readyz").await.0 != 503 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client.send_bytes(&halves[1]).await;
+        while let Some(decoded) = client.recv().await {
+            record(decoded);
+        }
+        assert_eq!(
+            answered.len(),
+            5_000,
+            "requests sent during the drain are answered"
+        );
+
+        assert!(idle.recv().await.is_none(), "idle connections are closed");
+        let idle_closed = signalled.elapsed();
+        assert!(
+            idle_closed < Duration::from_secs(1),
+            "idle connection closed after {idle_closed:?}"
+        );
+        signalled
+    });
+    let status = process.child.wait().unwrap();
+    let elapsed = signalled.elapsed();
+    println!("exited {status} after {elapsed:?}");
+    assert!(status.success(), "exit status {status}");
+    assert!(elapsed < Duration::from_secs(2), "exited after {elapsed:?}");
 }
 
 #[test]

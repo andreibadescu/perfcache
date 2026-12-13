@@ -29,6 +29,9 @@ const REPLY_QUEUE: usize = 1024;
 const FLUSH_BYTES: usize = 64 * 1024;
 /// Bytes requested from the socket per read.
 const READ_CHUNK: usize = 16 * 1024;
+/// While draining, a connection closes after receiving nothing for this long.
+/// Requests the client already sent may still be held back by TCP flow control.
+const DRAIN_QUIET: Duration = Duration::from_millis(250);
 /// How often the background sweep visits one shard to drop expired entries.
 const SWEEP_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -330,10 +333,6 @@ impl Connection<'_> {
         let mut buffer = Vec::with_capacity(READ_CHUNK);
         let mut draining = *shutdown.borrow();
         loop {
-            if draining {
-                // Requests already sent are in the socket buffer. Answer them too.
-                read_available(&reader, &mut buffer);
-            }
             let mut start = 0;
             loop {
                 match protocol::decode(&buffer[start..], max_frame) {
@@ -356,10 +355,15 @@ impl Connection<'_> {
                 }
             }
             buffer.drain(..start);
-            if draining {
-                return;
-            }
             buffer.reserve(READ_CHUNK);
+            if draining {
+                // Answer requests still on their way until the client goes quiet or
+                // closes. The drain timeout bounds a client that keeps sending.
+                match tokio::time::timeout(DRAIN_QUIET, reader.read_buf(&mut buffer)).await {
+                    Ok(Ok(n)) if n > 0 => continue,
+                    _ => return,
+                }
+            }
             tokio::select! {
                 read = reader.read_buf(&mut buffer) => match read {
                     Ok(0) | Err(_) => return,
@@ -563,17 +567,6 @@ fn name(frame: &Frame) -> &'static str {
         Frame::Error { .. } => "ERROR",
         Frame::Invalidate { .. } => "INVALIDATE",
         Frame::Reset => "RESET",
-    }
-}
-
-/// Appends whatever the socket holds now without waiting.
-fn read_available(reader: &OwnedReadHalf, buffer: &mut Vec<u8>) {
-    let mut chunk = vec![0u8; READ_CHUNK];
-    while let Ok(n) = reader.try_read(&mut chunk) {
-        if n == 0 {
-            break;
-        }
-        buffer.extend_from_slice(&chunk[..n]);
     }
 }
 

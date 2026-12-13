@@ -256,8 +256,9 @@ invalid value exits with status 2 naming the setting:
 The HTTP port serves `/healthz`, `/readyz` (503 while draining) and `/metrics` in
 the Prometheus text format: requests by operation, hits, accounted memory against
 the limit, evictions, refused writes, invalidations, resets and bad frames.
-SIGTERM closes the listener, answers every request already sent and exits 0,
-waiting at most the drain timeout.
+SIGTERM closes the listener and keeps answering each open connection until it
+has sent nothing for 250 ms or closes, so requests still on their way are
+answered too. Then the server exits 0, waiting at most the drain timeout.
 
 The protocol is perfcache's own: little-endian, length-prefixed frames with a
 request id, so clients pipeline. It is not compatible with Redis clients.
