@@ -28,7 +28,10 @@
   instance's L1 plus L2, so the near cache gets no free memory: of each budget, the
   L2 gets 1/2 and each of the 4 L1 caches 1/8. The limits are 512 MiB and 1 GiB,
   because Dragonfly refuses less than 256 MiB per thread. The report shows hit rate
-  per configured MiB and per MiB each system reports as used.
+  per configured MiB and per MiB each system reports as used. At both limits the
+  RESP servers hold the whole default trace (about 391,000 distinct keys) and reach
+  its ceiling, so the result compares memory footprint more than eviction. The
+  owner chose to keep the trace and state this in the README.
 - **Noise.** Wall-clock results on one Mac are noisy. Each run repeats 5 times and
   reports the median and spread. CI does not gate on wall-clock numbers.
 - **Output** goes to `.artifacts/bench/` (ignored by Git). A summary of a reviewed

@@ -220,8 +220,8 @@ about 41 ns.
 The 1 µs p99 target was met. Eight readers on six CPUs share hot values, so the
 median includes contention: one reader measures 42 ns at p50. The p999 is the
 reader that drains a full read buffer into the eviction policy. These numbers
-compare two caches on one machine and are not absolute figures. Comparisons with
-Redis, Valkey and Dragonfly come in the `benchmarks` change.
+compare two caches on one machine and are not absolute figures. [Benchmarks](#benchmarks)
+compares perfcache with Redis, Valkey and Dragonfly.
 
 ## Run the L2 server
 
@@ -342,6 +342,96 @@ When something goes wrong:
 The worst-case staleness is the TTL, so choose `time_to_live` with that in mind.
 `Client::metrics` returns L1 and L2 hits and misses, loader calls, invalidations,
 resets, reconnects and whether a connection is open.
+
+## Benchmarks
+
+```sh
+scripts/lab run HEAD scripts/bench
+```
+
+This runs on a clean clone in the lab VM. It compares perfcache with Redis 8.10.4,
+Valkey 9.2.1 and Dragonfly 2.1.0 and writes `report.md` and the JSON results to
+`.artifacts/lab/COMMIT-TIME/bench/TIME/`. A full run takes about 15 minutes. If
+any target fails to start or errors, the report names the target and the reason,
+the other targets still run, and the command exits non-zero. Containers are
+removed at the end of every run.
+
+| Variable | Effect |
+| --- | --- |
+| `BENCH_QUICK=1` | Short smoke run of every suite, at 512 MiB only |
+| `BENCH_TARGETS`, `BENCH_SUITES`, `BENCH_LIMITS_MIB` | Narrow a run, for example `BENCH_TARGETS='perfcache redis'` |
+| `BENCH_BREAK=TARGET` | Make one target fail its health check, to test failure reporting |
+
+The report records the commit and any uncommitted changes, both read before the
+build. It also records the host CPU and memory (passed by `scripts/lab`, because
+the VM sees a generic CPU), the VM, Docker, the image digests and the limits.
+
+### Method
+
+- **Targets** run one at a time, pinned by digest, each on CPUs 0-1 with 2 GiB,
+  on an internal Docker network without outbound access. The harness runs in its
+  own container on CPUs 2-4, and CPU 5 is left to the VM. The CPUs are pinned with
+  `cpuset`. CFS quotas (`--cpus`) stalled the load generator for 8 ms whenever a
+  quota ran out.
+- **perfcache** runs as 4 application instances in the harness, each with its own
+  L1, sharing one L2 server container. Redis, Valkey and Dragonfly are driven by a
+  small pipelined RESP client.
+- **Latency:** open loop at 30,000 requests/s for 10 s, Zipf s = 0.99 over
+  1,000,000 keys, values of 100 to 1,000 bytes, 95% reads. Latency runs from each
+  request's scheduled start, so queueing delay counts. Each run is repeated 5 times;
+  the table shows the median and the range of p99.
+- **Stampede:** 1,000 readers read one hot key from 100 ms before its 1 s TTL ends
+  until 500 ms after, against a simulated data source that takes 2 ms per load.
+  perfcache uses `get_or_load`, the others plain cache-aside. Repeated 5 times.
+- **Hit rate per MB:** a Zipf trace of 2,000,000 requests over 4,000,000 keys,
+  replayed with cache-aside at 512 MiB and 1 GiB. Every target gets the same total
+  budget. perfcache's L2 gets half of it and each of its 4 L1 caches an eighth, so
+  the near caches get no free memory.
+
+### Results
+
+From one reviewed full run at commit eddf432 on 2026-12-13, on an Apple M4 Pro
+with 24 GiB (lab VM with 6 CPUs and 10 GiB).
+
+| Target | p50 µs | p99 µs | p999 µs | Data source calls per expiry | Hit rate at 512 MiB | Hit rate at 1 GiB |
+| --- | --- | --- | --- | --- | --- | --- |
+| perfcache | 20.8 | 106.7 | 438.8 | 4 | 77.36% | 80.43% |
+| Redis | 57.1 | 100.7 | 565.2 | 1,000 | 80.46% | 80.46% |
+| Valkey | 57.5 | 98.6 | 269.6 | 1,000 | 80.46% | 80.46% |
+| Dragonfly | 66.1 | 145.0 | 883.7 | 1,000 | 80.46% | 80.46% |
+
+- **Latency:** every target sustained 30,000 requests/s with no errors.
+  perfcache's p50 is the lowest, but mostly because of harness overhead rather than
+  the cache: each request is a Tokio task spawned from the generator thread, and
+  that handoff costs far more than an L1 hit (334 ns at p50, see
+  [L1 hit latency](#l1-hit-latency)). At p99 perfcache, Redis and Valkey are
+  level at about 100 µs. perfcache's p99 also varied the most between repeats, from
+  99 to 558 µs.
+- **Stampede:** perfcache called the data source once per application instance,
+  4 times per expiry. Plain cache-aside called it once per reader, 1,000 times.
+- **Hit rate per MB:** perfcache's hit rate per MB was below Redis's: 77.36% at
+  512 MiB against 80.46%, and level at 1 GiB. It accounts every entry at
+  worst-case overhead, so a budget holds fewer entries than their bytes would
+  allow, and hot keys are stored again in each of the 4 L1 caches.
+
+### Limits
+
+- The numbers compare systems on one Mac, in one VM, under equal limits. They are
+  not absolute figures and say nothing yet about other hardware. CI does not gate
+  on wall-clock numbers.
+- Latency includes the harness's cost of starting each request as a Tokio task,
+  which dominates perfcache's p50. The report's start-lag column shows how late
+  the load generator itself started requests.
+- Dragonfly needs at least 256 MiB per thread, 512 MiB with its 2 threads, so the
+  limits are 512 MiB and 1 GiB.
+- At both limits Redis, Valkey and Dragonfly hold the whole trace (378 to 432 MiB
+  used) and reach its ceiling: 2,000,000 requests touch about 391,000 distinct
+  keys, so no cache can beat 80.46%. The result therefore compares the memory each
+  system needs for this trace, not how well each evicts.
+- perfcache's client caches in process. The other targets are used without
+  client-side caching, so every read is a network round trip. Their stampede
+  numbers are for plain cache-aside. A client with a lock or single-flight would
+  also avoid most calls.
 
 ## Verify
 
