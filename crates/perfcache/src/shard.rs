@@ -130,24 +130,22 @@ fn reserve_one<K, V>(
     policy: &mut Policy,
     evicted: &mut Vec<Evicted>,
     removed: &mut Vec<Entry<K, V>>,
-) {
+) -> bool {
     if map.len() < map.capacity() {
-        return;
+        return true;
     }
     let needed = |live: usize| live + live / 8 + 1;
-    if needed(map.len()) > *slots {
+    if needed(map.len()) > *slots && grow_affordable(budget, *slots, map, policy) {
         let fresh = HashTable::<Entry<K, V>>::with_capacity(needed(map.len()));
         let grown = fresh.capacity();
-        let after = structure(map, policy) - map.allocation_size() as u64
-            + fresh.allocation_size() as u64
-            - policy.allocation_size() as u64
-            + policy.allocation_for(grown + 1) as u64;
-        if policy.weight() + after <= budget {
-            rebuild(map, fresh);
-            policy.reserve(grown + 1);
-            *slots = grown;
-            return;
-        }
+        rebuild(map, fresh);
+        policy.reserve(grown + 1);
+        *slots = grown;
+        return true;
+    }
+    if *slots == 0 {
+        // Not even a first table fits the budget.
+        return false;
     }
     while !map.is_empty() && needed(map.len()) > *slots {
         let start = evicted.len();
@@ -155,6 +153,27 @@ fn reserve_one<K, V>(
         take_evicted(map, &evicted[start..], removed);
     }
     rebuild(map, HashTable::with_capacity(*slots));
+    true
+}
+
+/// Whether the budget can pay for the table to grow, checked before allocating.
+///
+/// The live entries plus an eighth need at most 9/7 of the current slots, so the
+/// buckets double and the new table allocates at most twice the current one, or
+/// a first table of at most 8 buckets. The policy is reserved for the doubled slots.
+fn grow_affordable<K, V>(
+    budget: u64,
+    slots: usize,
+    map: &HashTable<Entry<K, V>>,
+    policy: &Policy,
+) -> bool {
+    let current = map.allocation_size() as u64;
+    // A first table has at most 8 buckets, each with a control byte, plus a group.
+    let first = (8 * (size_of::<Entry<K, V>>() + 1) + 16) as u64;
+    let table = if current == 0 { first } else { 2 * current };
+    let grown_slots = (2 * slots).max(slots + 8);
+    let after = table + policy.allocation_for(grown_slots + 1) as u64;
+    policy.weight() + after <= budget
 }
 
 fn rebuild<K, V>(map: &mut HashTable<Entry<K, V>>, mut fresh: HashTable<Entry<K, V>>) {
@@ -248,7 +267,7 @@ impl<K: Eq, V: Clone> Shard<K, V> {
             take_evicted(map, &evicted, &mut removed);
             let before = evicted.len();
             let mut slots = self.slots.load(Ordering::Relaxed);
-            reserve_one(
+            let room = reserve_one(
                 self.budget,
                 &mut slots,
                 map,
@@ -257,7 +276,10 @@ impl<K: Eq, V: Clone> Shard<K, V> {
                 &mut removed,
             );
             self.slots.store(slots, Ordering::Relaxed);
-            if evicted[before..].iter().any(|e| e.id == node) {
+            if !room {
+                policy.remove(node);
+            }
+            if !room || evicted[before..].iter().any(|e| e.id == node) {
                 replaced = Some((key, value));
                 None
             } else {

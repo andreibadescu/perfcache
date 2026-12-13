@@ -109,6 +109,10 @@ fn requests_arriving_during_the_drain_are_answered() {
         // The second half leaves the client only after the drain has started and
         // the connection has had time to act on it.
         while http_get(http_addr, "/readyz").await.0 != 503 {
+            assert!(
+                signalled.elapsed() < Duration::from_secs(5),
+                "/readyz never reported draining"
+            );
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

@@ -73,8 +73,9 @@ impl<K, V, S> CacheBuilder<K, V, S> {
     /// Sets the number of shards, rounded up to a power of two.
     ///
     /// The default is 4 per CPU, rounded up to a power of two, reduced so each shard
-    /// gets at least 64 KiB. Each shard holds an equal share of the capacity, which
-    /// also caps the weight of a single entry.
+    /// gets at least 64 KiB. A requested count is reduced the same way. Each shard
+    /// holds an equal share of the capacity, which also caps the weight of a single
+    /// entry.
     #[must_use]
     pub fn shards(mut self, shards: usize) -> Self {
         self.shards = Some(shards.max(1).next_power_of_two());
@@ -110,7 +111,10 @@ impl<K, V, S> CacheBuilder<K, V, S> {
         K: Eq,
         V: Clone,
     {
-        let count = self.shards.unwrap_or_else(|| default_shards(self.capacity));
+        let count = self.shards.map_or_else(
+            || default_shards(self.capacity),
+            |count| count.min(most_shards(self.capacity)),
+        );
         let base = self.capacity / count as u64;
         let extra = self.capacity % count as u64;
         let shards = (0..count as u64)
@@ -134,9 +138,13 @@ impl<K, V, S> CacheBuilder<K, V, S> {
 fn default_shards(capacity: u64) -> usize {
     let cpus = std::thread::available_parallelism().map_or(1, NonZero::get);
     let by_cpu = (cpus * SHARDS_PER_CPU).next_power_of_two();
+    by_cpu.min(most_shards(capacity))
+}
+
+/// The most shards that each get 64 KiB, a power of two and at least one.
+fn most_shards(capacity: u64) -> usize {
     let fit = (capacity / MIN_SHARD_CAPACITY).max(1);
-    let by_size = usize::try_from(1u64 << fit.ilog2()).unwrap_or(usize::MAX);
-    by_cpu.min(by_size)
+    usize::try_from(1u64 << fit.ilog2()).unwrap_or(usize::MAX)
 }
 
 /// What a loader given to [`Cache::get_or_load_with`] wants done with its value.
@@ -612,8 +620,44 @@ mod tests {
             (cpus * SHARDS_PER_CPU).next_power_of_two()
         );
         let cache: Cache<u64, u64> = Cache::builder(10_000).shards(5).build();
-        assert_eq!(cache.shard_count(), 8);
+        assert_eq!(
+            cache.shard_count(),
+            1,
+            "a requested count is capped at 64 KiB per shard"
+        );
         let total: u64 = cache.inner.shards.iter().map(|s| s.budget()).sum();
         assert_eq!(total, 10_000);
+    }
+
+    #[test]
+    fn small_capacities_stay_within_bounds() {
+        for capacity in [256u64, 1024, 4096, 16 * 1024, 64 * 1024] {
+            for shards in [None, Some(64)] {
+                let builder = Cache::<u64, Vec<u8>>::builder(capacity);
+                let cache = match shards {
+                    Some(count) => builder.shards(count).build(),
+                    None => builder.build(),
+                };
+                let used = cache.memory_used();
+                assert!(
+                    used <= capacity,
+                    "{capacity} bytes, {shards:?} shards: {used} when empty"
+                );
+                for key in 0..1_000 {
+                    cache.insert(key, vec![0; 50]);
+                    let used = cache.memory_used();
+                    assert!(
+                        used <= capacity,
+                        "{capacity} bytes, {shards:?} shards: {used} after {key}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn requested_shards_are_capped_for_small_capacities() {
+        let cache: Cache<u64, u64> = Cache::builder(128 * 1024).shards(64).build();
+        assert_eq!(cache.shard_count(), 2);
     }
 }

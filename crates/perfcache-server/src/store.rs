@@ -101,24 +101,22 @@ impl Shard {
     /// the budget with the entries; if not, the policy's next victims are evicted
     /// until the live entries fit the current size. The structures therefore only
     /// grow when affordable and never outgrow the budget.
-    fn reserve_one(&mut self, evicted: &mut Vec<Evicted>) {
+    fn reserve_one(&mut self, evicted: &mut Vec<Evicted>) -> bool {
         if self.table.len() < self.table.capacity() {
-            return;
+            return true;
         }
         let needed = |live: usize| live + live / 8 + 1;
-        if needed(self.table.len()) > self.slots {
+        if needed(self.table.len()) > self.slots && self.grow_affordable() {
             let fresh = HashTable::<Entry>::with_capacity(needed(self.table.len()));
             let slots = fresh.capacity();
-            let after = self.structure() - self.table.allocation_size() as u64
-                + fresh.allocation_size() as u64
-                - self.policy.allocation_size() as u64
-                + self.policy.allocation_for(slots + 1) as u64;
-            if self.policy.weight() + after <= self.budget {
-                self.rebuild(fresh);
-                self.policy.reserve(slots + 1);
-                self.slots = slots;
-                return;
-            }
+            self.rebuild(fresh);
+            self.policy.reserve(slots + 1);
+            self.slots = slots;
+            return true;
+        }
+        if self.slots == 0 {
+            // Not even a first table fits the budget.
+            return false;
         }
         while !self.table.is_empty() && needed(self.table.len()) > self.slots {
             let start = evicted.len();
@@ -126,6 +124,22 @@ impl Shard {
             self.drop_evicted(&evicted[start..]);
         }
         self.rebuild(HashTable::with_capacity(self.slots));
+        true
+    }
+
+    /// Whether the budget can pay for the table to grow, checked before allocating.
+    ///
+    /// The live entries plus an eighth need at most 9/7 of the current slots, so
+    /// the buckets double and the new table allocates at most twice the current
+    /// one, or one small first table. The policy is reserved for the doubled slots.
+    fn grow_affordable(&self) -> bool {
+        let current = self.table.allocation_size() as u64;
+        // A first table has at most 8 buckets, each with a control byte, plus a group.
+        let first = (8 * (size_of::<Entry>() + 1) + 16) as u64;
+        let table = if current == 0 { first } else { 2 * current };
+        let grown_slots = (2 * self.slots).max(self.slots + 8);
+        let after = table + self.policy.allocation_for(grown_slots + 1) as u64;
+        self.policy.weight() + after <= self.budget
     }
 
     fn rebuild(&mut self, mut fresh: HashTable<Entry>) {
@@ -263,7 +277,10 @@ impl Store {
                 .and_then(|node| {
                     shard.drop_evicted(&evicted);
                     let before = evicted.len();
-                    shard.reserve_one(&mut evicted);
+                    if !shard.reserve_one(&mut evicted) {
+                        shard.policy.remove(node);
+                        return None;
+                    }
                     if evicted[before..].iter().any(|e| e.id == node) {
                         return None;
                     }

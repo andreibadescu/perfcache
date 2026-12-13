@@ -21,7 +21,10 @@ impl Model {
     fn new(capacity: u64) -> Self {
         let window_capacity = capacity / 100;
         Self {
-            sketch: FrequencySketch::new(64),
+            // The policy starts with one sketch entry per KiB of capacity, up to 64.
+            sketch: FrequencySketch::new(
+                usize::try_from(capacity / 1024).unwrap_or(64).clamp(1, 64),
+            ),
             segments: Default::default(),
             capacity,
             window_capacity,

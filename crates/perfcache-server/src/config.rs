@@ -16,7 +16,7 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Address for `/healthz`, `/readyz` and `/metrics`.
     pub http_listen: SocketAddr,
-    /// Most bytes of entries to keep, accounted per entry.
+    /// Most bytes the store may allocate for its entries, hash tables and eviction bookkeeping.
     pub memory_limit: u64,
     /// Largest value a client may write.
     pub max_value_size: u32,

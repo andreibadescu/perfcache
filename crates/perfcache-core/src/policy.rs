@@ -94,7 +94,13 @@ impl Policy {
     pub fn new(capacity: u64) -> Self {
         let window_capacity = percent(capacity, WINDOW_PERCENT);
         Self {
-            sketch: FrequencySketch::new(INITIAL_SKETCH_ENTRIES),
+            // A small policy starts with a small sketch, so a tiny owner's budget can
+            // hold it: one entry per KiB of capacity, up to the usual start.
+            sketch: FrequencySketch::new(
+                usize::try_from(capacity / 1024)
+                    .unwrap_or(usize::MAX)
+                    .clamp(1, INITIAL_SKETCH_ENTRIES),
+            ),
             nodes: Vec::new(),
             free: Vec::new(),
             lists: [List::EMPTY; 3],
