@@ -1,6 +1,7 @@
 # Design: benchmarks
 
-- **Targets** run as containers in the development VM's Docker, pinned by digest,
+- **Targets** run as containers in the lab VM's Docker (`scripts/lab`, on a fresh
+  clone of the commit under test), pinned by digest,
   one at a time, each pinned to the same two CPUs (`cpuset`) with the same 2 GiB
   memory limit, on an internal Docker network with no outbound access. The harness
   runs in its own container pinned to three other CPUs. CPU pinning replaced CFS

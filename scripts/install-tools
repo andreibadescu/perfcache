@@ -1,0 +1,39 @@
+#!/bin/sh
+# Install the linux/arm64 binaries pinned in a tools.lock into /usr/local/bin,
+# checking each SHA-256. Runs as root, in the development image build and in the
+# lab VM. Safe to rerun: a tool is reinstalled only when its pinned version changes.
+#
+#   install-tools LOCK [SKIPPED-TOOL...]
+set -eu
+fail() { printf '%s\n' "$*" >&2; exit 2; }
+[ "$#" -ge 1 ] || fail 'Usage: install-tools LOCK [SKIPPED-TOOL...]'
+lock=$1
+shift
+skip=" $* "
+stamps=/var/lib/perfcache-tools
+[ "$(id -u)" = 0 ] || fail 'Run as root.'
+[ "$(uname -m)" = aarch64 ] || fail 'tools.lock pins linux/arm64 binaries only.'
+[ -f "$lock" ] || fail "Missing $lock"
+
+install_tool() {
+    name=$1 version=$2 sum=$3 url=$4 member=$5
+    [ "$(cat "$stamps/$name" 2>/dev/null)" = "$version" ] && return 0
+    tmp=$(mktemp -d)
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/download" "$url"
+    printf '%s  %s\n' "$sum" "$tmp/download" | sha256sum -c --quiet - || fail "Checksum mismatch for $name"
+    if [ "$member" = - ]; then
+        bin=$tmp/download
+    else
+        mkdir "$tmp/x"
+        tar -xzf "$tmp/download" -C "$tmp/x" "$member"
+        bin=$tmp/x/$member
+    fi
+    install -m 0755 "$bin" "/usr/local/bin/$name"
+    rm -rf "$tmp"
+    printf '%s\n' "$version" > "$stamps/$name"
+}
+mkdir -p "$stamps"
+grep -Ev '^[[:space:]]*(#|$)' "$lock" | while read -r name version sum url member; do
+    case $skip in *" $name "*) continue ;; esac
+    install_tool "$name" "$version" "$sum" "$url" "$member"
+done

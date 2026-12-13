@@ -1,15 +1,16 @@
 #!/bin/sh
-# Run the benchmark suites against perfcache, Redis, Valkey and Dragonfly inside the
-# development VM, one target at a time, and write a report to .artifacts/bench/.
+# Run the benchmark suites against perfcache, Redis, Valkey and Dragonfly in the lab
+# VM, one target at a time, and write a report to .artifacts/bench/. scripts/lab
+# copies it to .artifacts/lab/ on the host.
 #
-#   scripts/dev-vm run scripts/bench
+#   scripts/lab run HEAD scripts/bench
 #
 # BENCH_TARGETS, BENCH_SUITES and BENCH_LIMITS_MIB narrow a run. BENCH_QUICK=1
 # shortens every suite for a smoke run. BENCH_BREAK=<target> makes that target's
 # container fail its health check, to test failure reporting.
 set -eu
 cd "$(dirname "$0")/.."
-[ "${STARTER_WORKSPACE:-}" = 1 ] || { echo 'Run inside the development VM: scripts/dev-vm run scripts/bench' >&2; exit 2; }
+[ "${STARTER_WORKSPACE:-}" = 1 ] || { echo 'Run in the lab VM: scripts/lab run HEAD scripts/bench' >&2; exit 2; }
 
 targets=${BENCH_TARGETS:-perfcache redis valkey dragonfly}
 suites=${BENCH_SUITES:-latency stampede efficiency}

@@ -18,12 +18,13 @@ It ships as a container image and a Helm chart, with Prometheus metrics and a
 Grafana dashboard. The audience is hiring managers for DevOps roles, so the
 method, the reproducibility and the operations matter as much as the numbers.
 
-v1 is planned as four OpenSpec changes, built in this order:
+v1 is planned as five OpenSpec changes, built in this order:
 
 1. [dev-env-and-l1](openspec/changes/dev-env-and-l1/proposal.md): development VM and L1 cache.
 2. [l2-server-and-coherence](openspec/changes/l2-server-and-coherence/proposal.md): L2 server and invalidation.
-3. [benchmarks](openspec/changes/benchmarks/proposal.md): comparisons with Redis, Valkey and Dragonfly.
-4. [delivery](openspec/changes/delivery/proposal.md): image, Helm chart, monitoring and CI.
+3. [dev-container](openspec/changes/dev-container/proposal.md): development container and lab VM, replacing the development VM from the first change.
+4. [benchmarks](openspec/changes/benchmarks/proposal.md): comparisons with Redis, Valkey and Dragonfly.
+5. [delivery](openspec/changes/delivery/proposal.md): image, Helm chart, monitoring and CI.
 
 ### Not in v1
 
@@ -35,48 +36,75 @@ v1 is planned as four OpenSpec changes, built in this order:
 
 ### Assumptions
 
-- Development, tests and benchmarks run locally in a dedicated ARM64 Colima VM.
+- Development, tests and benchmarks run locally in ARM64 Colima VMs on one Mac.
   Numbers compare systems on the same machine. They are not absolute figures.
   Runs on other hardware (AMD64, Intel, Apple) come later.
 - A few milliseconds of staleness after a write is acceptable. TTLs cap the worst case.
 - Losing the cache loses no data. Applications can always reload from their source.
 
-## Development VM
+## Development environment
 
-Everything runs in a dedicated Colima VM, `perfcache` (ARM64, 6 CPUs, 12 GiB,
-60 GiB disk). The host only drives Colima, and commits and signs. Colima must be
-installed on the host. The VM leaves the `default` profile and the host Docker
-context alone.
+Work happens in two ARM64 Colima VMs. The host only drives Colima and Git, and
+commits, signs and pushes. Colima, which brings Lima, must be installed on the
+host. Neither VM touches the `default` profile or the host Docker context.
+
+| VM | Used for | Shared with the host |
+| --- | --- | --- |
+| `perfcache`: 6 CPUs, 8 GiB, 60 GiB | Live edits: build, lint, tests and micro-benchmarks, each in a new unprivileged container | This folder (writable) and the folder holding the preferences file (read-only) |
+| `perfcache-lab`: 6 CPUs, 10 GiB, 40 GiB, disposable | Docker benchmarks, image builds, kind and the final `./flow`, on a fresh clone of one commit | Nothing |
 
 | Command | Effect |
 | --- | --- |
-| `scripts/dev-vm up` | Create or start the VM, then provision it. Safe to rerun |
-| `scripts/dev-vm run ./check` | Run a command in the project folder inside the VM |
-| `scripts/dev-vm shell` | Open a login shell in the project folder |
+| `scripts/dev-vm up` | Create or start the VM and build the development image when its inputs change. Safe to rerun |
+| `scripts/dev-vm run ./check` | Run a command in a new development container in this folder |
+| `scripts/dev-vm shell` | Open a shell in a new development container |
 | `scripts/dev-vm stop` | Stop the VM |
+| `scripts/lab run REV CMD [ARG...]` | Create the lab VM, run the command on a fresh clone of REV, copy the clone's `.artifacts/` to `.artifacts/lab/`, then delete the VM. Returns the command's exit status. `LAB_KEEP=1` keeps the VM for the next run |
+| `scripts/lab delete` | Delete a kept lab VM |
 
-Provisioning installs the tools pinned with SHA-256 in `scripts/tools.lock`,
-plus Rust through rustup. `rust-toolchain.toml` selects the toolchain, which
-installs on first use. `/etc/profile.d/perfcache.sh` sets `STARTER_WORKSPACE=1`.
+The development image, built from `devenv/Dockerfile`, holds the tools pinned with
+SHA-256 in `scripts/tools.lock` except kind, and the toolchain from
+`rust-toolchain.toml`. The lab VM installs the same tools, kind included, with
+`scripts/vm-provision` from the commit under test. Both set `STARTER_WORKSPACE=1`.
+The `perfcache` VM itself has no tools and does not set it.
+
+Each development container:
+
+- runs as the VM user (uid 501), not root, with all capabilities dropped,
+  `no-new-privileges` and a read-only root filesystem;
+- can write this folder and nothing else on the host. `.git` is mounted read-only
+  over it, and the preferences file read-only at `/run/project-starter/PREFERENCES.md`.
+  `/tmp` is a tmpfs that disappears with the container. Cargo and Trivy keep their
+  downloads in `target/`;
+- has no host home folder, no SSH agent and no Docker socket. It has outbound
+  network access and publishes no ports.
+
+`scripts/dev-vm` refuses a checkout whose `.git` is a pointer file, or whose
+configured preferences file is not visible in the VM, and names a VM-local clone
+as the alternative.
 
 Isolation, and how to check it:
 
-- Only this folder is mounted:
-  `scripts/dev-vm run findmnt -rn -o TARGET,FSTYPE -t virtiofs` prints one line.
-- No SSH agent and no host home: `scripts/dev-vm run sh -c 'echo ${SSH_AUTH_SOCK:-unset}; ls /Users/*'`.
-- No network address and no port forwarding. A server listening on all interfaces
-  in the VM is unreachable from the host on `127.0.0.1`, on the host's LAN address
-  and on the guest's address. Outbound access stays on for downloads.
-- `./check` on the host stops with `Missing STARTER_WORKSPACE=1`.
+- The container cannot write Git metadata and has no privileges:
+  `scripts/dev-vm run sh -c 'id -u; grep -E "^(CapEff|CapBnd|NoNewPrivs)" /proc/self/status; touch .git/probe'`
+  prints 501, two zero capability sets, `NoNewPrivs: 1` and `Read-only file system`.
+- Nothing builds directly in the VM: `colima ssh --profile perfcache -- sh -c "cd '$PWD' && ./check"`
+  stops with `Missing STARTER_WORKSPACE=1`, as `./check` does on the host.
+- The lab VM shares nothing: `scripts/lab run HEAD findmnt -rn -t virtiofs,9p,fuse.sshfs`
+  prints nothing.
+- Neither VM has a network address or forwards ports. A server listening on all
+  interfaces in the container or in either VM is unreachable from the host on
+  `127.0.0.1` and on the host's LAN address. Outbound access stays on for downloads.
 
-Colima still forwards the VM's own Docker socket to
-`~/.colima/perfcache/docker.sock` on the host. Nothing on the host needs it.
+Colima still forwards each VM's own Docker socket to `~/.colima/PROFILE/docker.sock`
+on the host. Nothing on the host needs it.
 
 ## Develop
 
 One-time setup on the macOS host: install Colima, then run `scripts/dev-vm up`.
-It creates and provisions the VM described above, and is safe to rerun. Every
-command below runs inside the VM through `scripts/dev-vm run`.
+It creates the VM and builds the development image described above, and is safe
+to rerun. Every command below runs in a development container through
+`scripts/dev-vm run`.
 
 | Task | Command |
 | --- | --- |
@@ -319,7 +347,8 @@ resets, reconnects and whether a connection is open.
 
 Finish with one full check per revision. Security includes normal checks and
 image includes security. For planned work use `./flow NAME ready REVIEWED_SHA`
-with the same optional security or image arguments.
+with the same optional security or image arguments, on a clean clone of the
+reviewed commit: `scripts/lab run REVIEWED_SHA ./flow NAME ready REVIEWED_SHA`.
 
 | When | Command |
 | --- | --- |

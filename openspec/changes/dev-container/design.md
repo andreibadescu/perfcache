@@ -8,6 +8,9 @@
 | Docker benchmarks (`scripts/bench`), image builds, kind, final `./flow` | `perfcache-lab` VM, fresh clone of one commit | None. `.artifacts/` is copied back by the host |
 | Commit, sign, push | macOS host | Everything, as the owner |
 
+Both scripts reach the guests through `limactl shell`, the Lima command Colima
+wraps, because `colima ssh` turns every non-zero exit status into 1.
+
 ## Development VM
 
 - Colima profile `perfcache`: ARM64, `vz`, 6 CPUs, 8 GiB (down from 12, because
@@ -21,14 +24,16 @@
 
 ## Development container
 
-- Image `perfcache-dev:<hash>`, built in the VM's Docker from `dev/Dockerfile`,
+- Image `perfcache-dev:<hash>`, built in the VM's Docker from `devenv/Dockerfile`,
   `scripts/tools.lock` and `rust-toolchain.toml` only (piped as a tar context).
   The tag is the SHA-256 of those three files, so `scripts/dev-vm up` rebuilds when
   any of them changes and `run` refuses a stale image. Base: the pinned Ubuntu
   noble digest the benchmarks already use. It installs build tools, python3 for
   `scripts/dep-age`, the `tools.lock` binaries except kind (no Docker here) and
   the pinned toolchain with rustfmt and clippy, all owned by root and read-only to
-  the user. `STARTER_WORKSPACE=1` is set in the image.
+  the user. `STARTER_WORKSPACE=1` is set in the image. The folder is `devenv/`,
+  not `dev/`, because Trivy skips a top-level `dev` folder and `./check security`
+  would never scan the Dockerfile.
 - Every `run` and `shell` is a new `docker run --rm` with:
   - `--user` the VM user's uid and gid (501:1000), which own the virtiofs files;
   - `--cap-drop ALL`, `--security-opt no-new-privileges`, `--read-only`;

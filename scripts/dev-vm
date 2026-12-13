@@ -1,41 +1,88 @@
 #!/bin/sh
-# Manage the perfcache development VM from the macOS host. The host only drives
-# Colima. Builds, tests and tool installs happen inside the VM.
+# Manage the perfcache development VM from the macOS host. The VM only hosts
+# containers. Builds, tests and tools run in an unprivileged container that can
+# write the checkout but not its .git directory or the owner's preferences.
+# Docker benchmarks, image builds and kind run in the lab VM: see scripts/lab.
 set -eu
 profile=${PERFCACHE_VM:-perfcache}
 root=$(cd -P "$(dirname "$0")/.." && pwd)
 fail() { printf '%s\n' "$*" >&2; exit 2; }
 usage() {
-    echo 'Usage: scripts/dev-vm up | provision | run CMD [ARG...] | shell | status | stop' >&2
+    echo 'Usage: scripts/dev-vm up | run CMD [ARG...] | shell | status | stop' >&2
     exit 2
 }
-command -v colima >/dev/null 2>&1 || fail 'Missing colima. Install Colima on the host first.'
+command -v colima >/dev/null 2>&1 && command -v limactl >/dev/null 2>&1 ||
+    fail 'Missing colima or limactl. Install Colima, which brings Lima, on the host first.'
 
-guest() { colima ssh --profile "$profile" -- "$@"; }
+# limactl shell, unlike colima ssh, returns the guest command's exit status.
+guest() { LIMA_HOME=${COLIMA_HOME:-$HOME/.colima}/_lima limactl shell --workdir / "colima-$profile" "$@"; }
 running() { colima status --profile "$profile" >/dev/null 2>&1; }
+clone_hint='The container cannot protect it. Use a VM-local clone instead.'
 
-# Only the project folder is mounted. No network address, no port forwarding,
-# no SSH agent, and the host Docker context is left alone.
+# The container mounts the real .git read-only. A pointer file (worktree or
+# separate Git directory) would leave the real metadata outside that mount.
+[ -d "$root/.git" ] && [ ! -L "$root/.git" ] || fail "$root/.git is not a directory. $clone_hint"
+prefs=$(git -C "$root" config --local --get starter.preferencesFile || true)
+case $prefs in
+    ''|/*) ;;
+    *) fail "starter.preferencesFile must be an absolute path: $prefs" ;;
+esac
+
+# Only the checkout (writable) and the preferences folder (read-only) are mounted.
+# No network address, no port forwarding, no SSH agent, and the host Docker
+# context is left alone.
 start() {
+    set -- --mount "$root:w"
+    [ -z "$prefs" ] || set -- "$@" --mount "$(dirname "$prefs")"
     colima start --profile "$profile" --activate=false \
         --arch aarch64 --vm-type vz --runtime docker \
-        --cpus "${PERFCACHE_VM_CPUS:-6}" --memory "${PERFCACHE_VM_MEMORY:-12}" --disk 60 \
-        --mount "$root:w" --mount-type virtiofs \
-        --port-forwarder none
+        --cpus "${PERFCACHE_VM_CPUS:-6}" --memory "${PERFCACHE_VM_MEMORY:-8}" --disk 60 \
+        "$@" --mount-type virtiofs --port-forwarder none
 }
-provision() {
-    guest sudo sh "$root/scripts/vm-provision" "$root" "$(guest id -un)"
+
+# Runs in the VM. The image tag is a hash of every input, so a changed input
+# needs scripts/dev-vm up before the next command.
+inputs='devenv/Dockerfile scripts/install-tools scripts/tools.lock rust-toolchain.toml'
+guest_lib='
+fail() { printf "%s\n" "$*" >&2; exit 2; }
+[ -d "$root/.git" ] || fail "$root is not mounted in the VM. Use the checkout the VM was created from, or a VM-local clone."
+cd "$root"
+tag=perfcache-dev:$(cat $inputs | sha256sum | cut -c1-16)
+'
+build() {
+    guest sh -c 'root=$1 inputs=$2'"$guest_lib"'
+docker image inspect "$tag" >/dev/null 2>&1 && exit 0
+tar -c $inputs | docker build --quiet --file devenv/Dockerfile --tag "$tag" -
+' sh "$root" "$inputs"
 }
-in_project() {
+
+# Every command gets a new container: the VM user, no capabilities, no new
+# privileges, a read-only root and a tmpfs /tmp. The checkout is the only
+# writable host path. .git and the preferences are mounted read-only over it.
+in_container() {
     running || fail "VM $profile is not running. Run scripts/dev-vm up."
-    guest sh -c '. /etc/profile.d/perfcache.sh && cd "$1" && shift && exec "$@"' sh "$root" "$@"
+    guest sh -c 'root=$1 inputs=$2 prefs=$3 tty=$4; shift 4'"$guest_lib"'
+docker image inspect "$tag" >/dev/null 2>&1 || fail "The development image is missing or out of date. Run scripts/dev-vm up."
+prefs_mount=
+if [ -n "$prefs" ]; then
+    [ -f "$prefs" ] || fail "The preferences file $prefs is not visible in the VM, which was created without its folder. Delete and recreate the VM with scripts/dev-vm up, or use a VM-local clone."
+    prefs_mount=type=bind,src=$prefs,dst=/run/project-starter/PREFERENCES.md,readonly
+fi
+exec docker run --rm --interactive $tty --init --hostname perfcache-dev \
+    --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+    --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g \
+    --mount "type=bind,src=$root,dst=$root" \
+    --mount "type=bind,src=$root/.git,dst=$root/.git,readonly" \
+    ${prefs_mount:+"--mount=$prefs_mount"} \
+    --env "CARGO_HOME=$root/target/cargo-home" --env "TRIVY_CACHE_DIR=$root/target/trivy-cache" \
+    --workdir "$root" "$tag" "$@"
+' sh "$root" "$inputs" "$prefs" "$@"
 }
 
 case "${1-}" in
-    up) running || start; provision ;;
-    provision) running || fail "VM $profile is not running. Run scripts/dev-vm up."; provision ;;
-    run) shift; [ "$#" -gt 0 ] || usage; in_project "$@" ;;
-    shell) in_project bash -l ;;
+    up) running || start; build ;;
+    run) shift; [ "$#" -gt 0 ] || usage; in_container '' "$@" ;;
+    shell) in_container --tty bash -l ;;
     status) colima list ;;
     stop) colima stop --profile "$profile" ;;
     *) usage ;;

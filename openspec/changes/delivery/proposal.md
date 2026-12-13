@@ -24,7 +24,7 @@ operations side of the project.
 
 ## Observable outcome
 
-`scripts/kind-e2e` creates a kind cluster in the development VM, installs the chart
+`scripts/kind-e2e` creates a kind cluster in the lab VM, installs the chart
 with `--wait` and runs the smoke Job. The Grafana dashboard shows live data during a
 benchmark.
 

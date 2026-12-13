@@ -2,7 +2,7 @@
 
 ## 1. Development container
 
-- [ ] 1.1 Add `dev/Dockerfile` on the pinned Ubuntu noble digest with build tools, python3, the `scripts/tools.lock` binaries except kind, the pinned toolchain with rustfmt and clippy, a non-root default user and `STARTER_WORKSPACE=1`
+- [ ] 1.1 Add `devenv/Dockerfile` on the pinned Ubuntu noble digest with build tools, python3, the `scripts/tools.lock` binaries except kind, the pinned toolchain with rustfmt and clippy, a non-root default user and `STARTER_WORKSPACE=1`
 - [ ] 1.2 Rewrite `scripts/dev-vm`: mount only the checkout (writable) and the preferences folder (read-only), install nothing in the VM, build the image in `up` when its inputs change, and run `run` and `shell` in a `--rm` container with the VM user, `--cap-drop ALL`, `no-new-privileges`, a read-only root, tmpfs `/tmp`, `.git` and preferences read-only and caches under `target/`
 - [ ] 1.3 Refuse a `.git` pointer or an unmounted preferences file before starting a container
 - [ ] 1.4 Replace the old `perfcache` VM with one created by the new script, after the owner's approval

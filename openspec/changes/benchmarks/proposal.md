@@ -24,7 +24,7 @@ including queueing, turns "faster" into evidence.
 
 ## Observable outcome
 
-One command inside the development VM produces a report comparing perfcache, Redis,
+One command in the lab VM produces a report comparing perfcache, Redis,
 Valkey and Dragonfly on the three headline results, with pinned digests, limits,
 CPU model and the perfcache commit.
 

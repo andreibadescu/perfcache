@@ -1,0 +1,94 @@
+#!/bin/sh
+# Run one command on a fresh clone of one commit in perfcache-lab, a disposable
+# Colima VM with no shared folders. Docker benchmarks, image builds, kind and final
+# ./flow runs belong here. The host only drives Colima and Git, and copies the
+# clone's .artifacts/ back to .artifacts/lab/.
+#
+#   scripts/lab run REV CMD [ARG...]
+#   scripts/lab delete
+#
+# The VM is deleted when the run ends, even after a failure. LAB_KEEP=1 keeps it,
+# and the next run reuses it.
+set -eu
+profile=${PERFCACHE_LAB:-perfcache-lab}
+root=$(cd -P "$(dirname "$0")/.." && pwd)
+fail() { printf '%s\n' "$*" >&2; exit 2; }
+usage() {
+    echo 'Usage: scripts/lab run REV CMD [ARG...] | delete | status' >&2
+    exit 2
+}
+command -v colima >/dev/null 2>&1 && command -v limactl >/dev/null 2>&1 ||
+    fail 'Missing colima or limactl. Install Colima, which brings Lima, on the host first.'
+
+# limactl shell, unlike colima ssh, returns the guest command's exit status.
+guest() { LIMA_HOME=${COLIMA_HOME:-$HOME/.colima}/_lima limactl shell --workdir / "colima-$profile" "$@"; }
+exists() { colima list --json 2>/dev/null | grep -q "\"name\":\"$profile\""; }
+delete() { colima delete --profile "$profile" --force --data; }
+
+# No mounts at all, no network address, no port forwarding, no SSH agent.
+# Outbound access stays on for packages, crates and images.
+start() {
+    colima start --profile "$profile" --activate=false \
+        --arch aarch64 --vm-type vz --runtime docker \
+        --cpus "${PERFCACHE_LAB_CPUS:-6}" --memory "${PERFCACHE_LAB_MEMORY:-10}" --disk 40 \
+        --mount none --port-forwarder none
+}
+
+run() {
+    [ "$#" -ge 2 ] || usage
+    rev=$1
+    shift
+    sha=$(git -C "$root" rev-parse --verify --quiet "$rev^{commit}") || fail "Unknown revision: $rev"
+    # git bundle needs a ref, so the bundle carries HEAD and the VM checks out REV.
+    git -C "$root" merge-base --is-ancestor "$sha" HEAD || fail "$rev is not reachable from HEAD."
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    name=$(printf '%.12s' "$sha")-$stamp
+
+    trap '[ "${LAB_KEEP:-0}" = 1 ] || delete' EXIT
+    trap 'exit 130' INT TERM
+    if exists; then
+        echo "Reusing the kept lab VM $profile." >&2
+        colima status --profile "$profile" >/dev/null 2>&1 || start
+    else
+        start
+    fi
+
+    # Provision with the scripts of the commit under test.
+    files='scripts/vm-provision scripts/tools.lock'
+    ! git -C "$root" cat-file -e "$sha:scripts/install-tools" 2>/dev/null || files="$files scripts/install-tools"
+    git -C "$root" archive "$sha" $files |
+        guest sh -c 'rm -rf /tmp/provision && mkdir /tmp/provision && tar -x -C /tmp/provision'
+    guest sh -c 'sudo sh /tmp/provision/scripts/vm-provision /tmp/provision "$(id -un)"'
+
+    git -C "$root" bundle create -q - HEAD | guest sh -c 'cat > /tmp/perfcache.bundle'
+    guest sh -c '
+set -eu
+dir=$HOME/perfcache-runs/$1
+mkdir -p "$HOME/perfcache-runs"
+git clone -q --no-checkout /tmp/perfcache.bundle "$dir"
+cd "$dir"
+git -c advice.detachedHead=false checkout -q --detach "$2"
+[ "$(git rev-parse HEAD)" = "$2" ] && [ -z "$(git status --porcelain)" ] ||
+    { echo "The clone is not clean at $2." >&2; exit 2; }
+echo "Lab clone $dir at $2" >&2
+' sh "$name" "$sha"
+
+    status=0
+    guest sh -c '. /etc/profile.d/perfcache.sh && cd "$HOME/perfcache-runs/$1" && shift && exec "$@"' \
+        sh "$name" "$@" || status=$?
+
+    # Host tar refuses absolute paths, .. and extraction through symlinks.
+    out=$root/.artifacts/lab/$name
+    mkdir -p "$out"
+    guest sh -c 'cd "$HOME/perfcache-runs/$1" && mkdir -p .artifacts && tar -C .artifacts -cf - .' sh "$name" |
+        /usr/bin/tar -xf - -C "$out"
+    echo "Lab artifacts: $out" >&2
+    return "$status"
+}
+
+case "${1-}" in
+    run) shift; run "$@" ;;
+    delete) ! exists || delete ;;
+    status) colima list ;;
+    *) usage ;;
+esac

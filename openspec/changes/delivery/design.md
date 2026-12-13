@@ -10,12 +10,16 @@
 - **Configuration** is passed to the server as flags and environment variables.
   The server validates them at start, so an invalid value fails the pod and
   `helm install --wait`.
-- **kind** runs inside the development VM's Docker. `scripts/kind-e2e` creates the
+- **Docker work** (image builds, kind, Prometheus and Grafana) runs in the lab VM
+  through `scripts/lab`, on a fresh clone of the commit under test. The development
+  container has no Docker socket.
+- **kind:** `scripts/kind-e2e` creates the
   cluster, loads the image, installs the chart, runs the smoke Job and deletes the
   cluster at the end, including after failures.
-- **Monitoring:** Prometheus and Grafana run as containers in the VM with pinned
-  digests. The dashboard JSON is committed and provisioned automatically. Ports
-  reach the host only through the VM script's explicit forward list.
+- **Monitoring:** Prometheus and Grafana run as containers in the lab VM with
+  pinned digests. The dashboard JSON is committed and provisioned automatically.
+  Ports reach the host only through an explicit forward list in `scripts/lab`,
+  which starts empty.
 - **CI:** a GitHub Actions workflow runs `./quality`, `cargo deny`, an image build
   with a Trivy scan, the kind install with the smoke Job and a short benchmark
   smoke run. Actions are pinned by commit SHA. It is checked locally with

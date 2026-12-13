@@ -23,7 +23,7 @@ host later uses with the signing key.
 - The `perfcache` VM becomes a bare container host. It mounts the checkout
   writable and the preferences folder read-only, and has no build tools of its own.
 - `scripts/dev-vm run` and `shell` run in an unprivileged container built from
-  `dev/Dockerfile`: non-root, all capabilities dropped, no new privileges, a
+  `devenv/Dockerfile`: non-root, all capabilities dropped, no new privileges, a
   read-only root filesystem, only the checkout writable, `.git` and the
   preferences read-only, no home folder and no Docker socket.
 - `scripts/lab` creates a separate, disposable `perfcache-lab` VM with no shared
