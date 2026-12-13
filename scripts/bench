@@ -5,7 +5,8 @@
 #
 #   scripts/lab run HEAD scripts/bench
 #
-# BENCH_TARGETS, BENCH_SUITES and BENCH_LIMITS_MIB narrow a run. BENCH_QUICK=1
+# BENCH_TARGETS, BENCH_SUITES and BENCH_LIMITS_MIB narrow a run. BENCH_L1_SHARE=N gives each
+# perfcache L1 1/N of the efficiency budget (default 8). BENCH_QUICK=1
 # shortens every suite for a smoke run. BENCH_BREAK=<target> makes that target's
 # container fail its health check, to test failure reporting.
 set -eu
@@ -16,6 +17,7 @@ targets=${BENCH_TARGETS:-perfcache redis valkey dragonfly}
 suites=${BENCH_SUITES:-latency stampede efficiency}
 # Dragonfly needs at least 256 MiB per thread, so 512 MiB with 2 CPUs.
 limits=${BENCH_LIMITS_MIB:-512 1024}
+l1_share=${BENCH_L1_SHARE:-8}
 if [ "${BENCH_QUICK:-0}" = 1 ]; then
     latency_args='--keys 20000 --rate 5000 --duration-s 2 --repeats 2'
     stampede_args='--repeats 2'
@@ -84,10 +86,11 @@ for target in $targets; do
             stampede) run "$target" stampede "$target-stampede" 1536 $stampede_args ;;
             efficiency)
                 for limit in $limits; do
-                    # perfcache's L2 gets half the budget; its four L1 caches share the rest.
+                    # Each of perfcache's four L1 caches gets 1/BENCH_L1_SHARE of the budget, its L2 the rest.
                     memory=$limit
-                    [ "$target" = perfcache ] && memory=$((limit / 2))
-                    run "$target" efficiency "$target-efficiency-$limit" "$memory" --limit-mib "$limit" $efficiency_args
+                    [ "$target" = perfcache ] && memory=$((limit - 4 * limit / l1_share))
+                    run "$target" efficiency "$target-efficiency-$limit" "$memory" --limit-mib "$limit" \
+                        --l1-share "$l1_share" $efficiency_args
                 done ;;
             *) echo "unknown suite $suite" >&2; exit 2 ;;
         esac

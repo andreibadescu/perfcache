@@ -136,13 +136,24 @@ fn run(options: &Options) -> Result<ExitCode, Error> {
                 if limit_mib == 0 {
                     return Err("--limit-mib is required for the efficiency suite".into());
                 }
-                // perfcache gets the same total budget: four L1 caches of 1/8 and an L2 of 1/2.
-                let target =
-                    Arc::new(Target::connect(name, host, (limit_mib << 20) / 8, None).await?);
+                // perfcache gets the same total budget: each of its four L1 caches 1/N of
+                // it, and the L2, started by scripts/bench, the rest.
+                let share: u64 = number(options, "l1-share", 8)?;
+                if share < 5 {
+                    return Err("--l1-share must be at least 5, leaving the L2 a share".into());
+                }
+                let l1_bytes = (limit_mib << 20) / share;
+                let target = Arc::new(Target::connect(name, host, l1_bytes, None).await?);
                 let requests: u64 = number(options, "requests", 1_000_000)?;
-                suites::efficiency(target, keys, limit_mib, requests / 2, requests)
-                    .await?
-                    .to_json()
+                let mut result =
+                    suites::efficiency(target, keys, limit_mib, requests / 2, requests)
+                        .await?
+                        .to_json();
+                if name == "perfcache" {
+                    result["l1_share"] = json!(share);
+                    result["l1_bytes"] = json!(l1_bytes);
+                }
+                result
             }
             other => return Err(format!("unknown suite {other}").into()),
         };

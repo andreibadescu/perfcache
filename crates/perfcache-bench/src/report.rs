@@ -171,7 +171,22 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
     }
 
     out.push_str("\n## Hit rate per MB\n\n");
-    out.push_str("A Zipf trace replayed with cache-aside at each memory limit. Every target gets the same total budget: perfcache splits it into 4 application L1 caches of 1/8 each plus an L2 of 1/2. Used memory is what each system reports: `used_memory` for the RESP servers, accounted L1 plus L2 bytes for perfcache, which assumes worst-case table overhead. \
+    let split = suite("efficiency")
+        .find_map(|r| r.pointer("/efficiency/l1_share").and_then(Value::as_u64))
+        .map_or_else(
+            || "perfcache splits it between 4 application L1 caches and an L2.".to_owned(),
+            |share| {
+                format!(
+                    "perfcache gives each of its 4 application L1 caches 1/{share} of it and its L2 the rest, {:.0}%.",
+                    100.0 - 400.0 / share as f64
+                )
+            },
+        );
+    let _ = write!(
+        out,
+        "A Zipf trace replayed with cache-aside at each memory limit. Every target gets the same total budget: {split} "
+    );
+    out.push_str("Used memory is what each system reports: `used_memory` for the RESP servers, accounted L1 plus L2 bytes for perfcache, which assumes worst-case table overhead. \
         The limits start at 512 MiB because Dragonfly needs at least 256 MiB per thread, 512 MiB with its 2 threads. \
         Where perfcache's hit rate per MiB is below Redis's, two costs explain it: every entry is accounted at worst-case overhead, \
         so a budget holds fewer entries than their bytes would allow, and hot keys are stored again in each of the 4 L1 caches. \
