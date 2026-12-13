@@ -69,8 +69,10 @@ fn main() {
     let keys = zipf_keys(readers);
 
     let perfcache = {
+        // Room for the keys' weights four times over, so tables and bookkeeping fit
+        // and every key stays resident, as moka's limit of twice the keys allows.
         let probe: Cache<u64, Value> = Cache::builder(0).build();
-        let cache = Cache::builder(2 * KEYS * probe.entry_weight(&0, &value)).build();
+        let cache = Cache::builder(4 * KEYS * probe.entry_weight(&0, &value)).build();
         (0..KEYS).for_each(|key| assert!(cache.insert(key, value.clone())));
         Perfcache(cache)
     };
