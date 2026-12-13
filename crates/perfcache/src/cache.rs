@@ -453,9 +453,10 @@ impl<K, V, S> Cache<K, V, S> {
         self.inner.shards.iter().map(Shard::weight).sum()
     }
 
-    /// Returns the bytes the cache uses: the entries' weights plus what its tables
-    /// and eviction policy allocate. It stays within the capacity, except briefly
-    /// while a table is rebuilt.
+    /// Returns the bytes the cache uses: the entries' weights plus what its tables,
+    /// eviction policy and read buffers allocate. It stays within the capacity,
+    /// except briefly while a table is rebuilt. Each shard's fixed header and
+    /// loads in progress are not counted.
     pub fn memory_used(&self) -> u64 {
         self.inner.shards.iter().map(Shard::memory_used).sum()
     }
@@ -659,5 +660,18 @@ mod tests {
     fn requested_shards_are_capped_for_small_capacities() {
         let cache: Cache<u64, u64> = Cache::builder(128 * 1024).shards(64).build();
         assert_eq!(cache.shard_count(), 2);
+    }
+
+    #[test]
+    fn read_buffers_are_counted() {
+        let cache: Cache<u64, u64> = Cache::builder(1 << 20).shards(16).build();
+        assert_eq!(cache.shard_count(), 16);
+        let buffers = 16 * 256 * size_of::<u64>() as u64;
+        let used = cache.memory_used();
+        assert!(
+            used >= buffers,
+            "{used} bytes used, read buffers alone take {buffers}"
+        );
+        assert!(used <= cache.capacity());
     }
 }

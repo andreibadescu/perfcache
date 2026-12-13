@@ -11,7 +11,7 @@ use hashbrown::HashTable;
 use perfcache_core::policy::{Evicted, NodeId};
 use perfcache_core::{FrequencySketch, Policy};
 
-use crate::buffer::ReadBuffer;
+use crate::buffer::{READ_BUFFER_SIZE, ReadBuffer};
 use crate::load::Loads;
 
 /// Time in nanoseconds on the cache's clock. `NEVER` is later than any reading.
@@ -193,18 +193,25 @@ pub(crate) struct Inserted<K, V> {
 
 impl<K: Eq, V: Clone> Shard<K, V> {
     pub(crate) fn new(capacity: u64) -> Self {
+        // One read record per 256 bytes of budget, between 4 and 256, so a small
+        // shard can afford its buffer. The buffer's bytes come out of the budget.
+        let slots = usize::try_from(capacity / 256)
+            .unwrap_or(READ_BUFFER_SIZE)
+            .clamp(4, READ_BUFFER_SIZE);
+        let reads = ReadBuffer::new(slots);
+        let budget = capacity.saturating_sub(reads.allocation_size() as u64);
         let map = HashTable::new();
-        let mut policy = Policy::new(capacity);
+        let mut policy = Policy::new(budget);
         policy.set_capacity(
-            capacity.saturating_sub(structure(&map, &policy)),
+            budget.saturating_sub(structure(&map, &policy)),
             &mut Vec::new(),
         );
         Self {
             map: RwLock::new(map),
             policy: Mutex::new(policy),
-            reads: ReadBuffer::new(),
+            reads,
             loads: Loads::new(),
-            budget: capacity,
+            budget,
             slots: AtomicUsize::new(0),
         }
     }
@@ -347,9 +354,10 @@ impl<K, V> Shard<K, V> {
         old
     }
 
+    /// This shard's share of the capacity, read buffer included.
     #[cfg(test)]
     pub(crate) fn budget(&self) -> u64 {
-        self.budget
+        self.budget + self.reads.allocation_size() as u64
     }
 
     pub(crate) fn weight(&self) -> u64 {
@@ -359,7 +367,7 @@ impl<K, V> Shard<K, V> {
     pub(crate) fn memory_used(&self) -> u64 {
         let map = self.read_map();
         let policy = self.lock_policy();
-        policy.weight() + structure(&map, &policy)
+        policy.weight() + structure(&map, &policy) + self.reads.allocation_size() as u64
     }
 
     pub(crate) fn len(&self) -> usize {

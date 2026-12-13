@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use perfcache_core::policy::NodeId;
 
-/// Records per buffer. A full buffer drops records until it is drained.
+/// Most records per buffer. A full buffer drops records until it is drained.
 pub(crate) const READ_BUFFER_SIZE: usize = 256;
 
 /// Fixed slots filled by concurrent readers and emptied by the lock holder.
@@ -18,11 +18,16 @@ pub(crate) struct ReadBuffer {
 }
 
 impl ReadBuffer {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(slots: usize) -> Self {
         Self {
-            slots: (0..READ_BUFFER_SIZE).map(|_| AtomicU64::new(0)).collect(),
+            slots: (0..slots.max(1)).map(|_| AtomicU64::new(0)).collect(),
             tail: AtomicUsize::new(0),
         }
+    }
+
+    /// Bytes allocated for the records.
+    pub(crate) fn allocation_size(&self) -> usize {
+        self.slots.len() * size_of::<AtomicU64>()
     }
 
     /// Adds a record and returns whether the buffer is now full and should be drained.
@@ -31,12 +36,12 @@ impl ReadBuffer {
         if let Some(slot) = self.slots.get(index) {
             slot.store(encode(node, hash), Ordering::Release);
         }
-        index + 1 >= READ_BUFFER_SIZE
+        index + 1 >= self.slots.len()
     }
 
     /// Takes every record written so far. Call it with the policy lock held.
     pub(crate) fn drain(&self, mut apply: impl FnMut(NodeId, u32)) {
-        let filled = self.tail.swap(0, Ordering::AcqRel).min(READ_BUFFER_SIZE);
+        let filled = self.tail.swap(0, Ordering::AcqRel).min(self.slots.len());
         for slot in &self.slots[..filled] {
             let record = slot.swap(0, Ordering::Acquire);
             if record != 0 {
@@ -70,7 +75,7 @@ mod tests {
 
     #[test]
     fn round_trips_records_in_order() {
-        let buffer = ReadBuffer::new();
+        let buffer = ReadBuffer::new(READ_BUFFER_SIZE);
         assert!(!buffer.push(0, 0xAAAA_BBBB_CCCC_DDDD));
         assert!(!buffer.push(NodeId::MAX - 1, 7));
         assert_eq!(
@@ -82,7 +87,7 @@ mod tests {
 
     #[test]
     fn reports_full_and_drops_overflow() {
-        let buffer = ReadBuffer::new();
+        let buffer = ReadBuffer::new(READ_BUFFER_SIZE);
         let full: Vec<bool> = (0..READ_BUFFER_SIZE as NodeId + 10)
             .map(|n| buffer.push(n, 1))
             .collect();

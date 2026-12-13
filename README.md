@@ -198,11 +198,13 @@ hit Some("profile of user:42") in 2.833µs
 
 - **Capacity is in bytes.** It bounds what the cache really uses: every entry's
   key and value by their `Weigh` length (`Cache::entry_weight`), plus the hash
-  tables and eviction bookkeeping as allocated (`Cache::memory_used`). A table
-  grows only when its live entries need it and the capacity can pay for it, so
-  the bound holds however long the cache churns. Implement `Weigh` for your own
-  types. The cache is split into shards, and one entry may weigh at most what a
-  shard has left after its own structures.
+  tables, eviction bookkeeping and read buffers as allocated
+  (`Cache::memory_used`). A table grows only when its live entries need it and
+  the capacity can pay for it, so the bound holds however long the cache churns.
+  Not counted: each shard's fixed header of a few hundred bytes (at most one shard
+  per 64 KiB) and the bookkeeping of loads in progress. Implement `Weigh` for your
+  own types. The cache is split into shards, and one entry may weigh at most what
+  a shard has left after its own structures.
 - **Eviction** keeps frequently read keys over keys read once (W-TinyLFU). A new
   entry can be refused if it is rarer than the entry it would replace: `insert`
   then returns `false`.
