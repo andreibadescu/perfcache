@@ -29,6 +29,11 @@ fi
 
 out=$PWD/.artifacts/bench/$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$out"
+# Record what gets built before building it, so later edits cannot change the record.
+commit=$(git rev-parse HEAD)
+dirty=$(git status --porcelain -- . ':(exclude).artifacts')
+[ -z "$dirty" ] || commit="$commit (uncommitted changes)"
+started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 cargo build --quiet --locked --release -p perfcache-server -p perfcache-bench
 export BENCH_BIN_DIR="$PWD/target/release" BENCH_OUT_DIR="$out"
 case "${BENCH_BREAK:-}" in
@@ -85,8 +90,8 @@ json_escape() { printf '%s' "$1" | tr -d '"\\' | tr '\n' ' '; }
 images=$(sed -n 's/^ *image: *\([^ ]*\) *# *\(.*\)$/\2 \1/p' bench/compose.yaml | sort -u | tr '\n' ';')
 cat > "$out/env.json" <<JSON
 {
-  "date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "perfcache commit": "$(git rev-parse HEAD)$(git diff --quiet HEAD -- . ':(exclude).artifacts' || echo ' (uncommitted changes)')",
+  "started": "$started",
+  "perfcache commit": "$commit",
   "cpu": "$(json_escape "$vendor $cpu"), $(nproc) CPUs in the VM",
   "memory": "$(json_escape "$(free -h | awk '/^Mem:/ {print $2}') in the VM")",
   "kernel": "$(uname -sr)",

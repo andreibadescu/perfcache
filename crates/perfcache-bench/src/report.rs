@@ -88,7 +88,9 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
             out,
             "Zipf s = {ZIPF_S} over {} keys, values 100 to 1,000 bytes, {:.0}% reads, {:.0} requests/s for {:.0} s, {repeats} repeats. \
              Latency runs from each request's scheduled start. Values are the median of the repeats; the spread is the p99 range. \
-             Start lag is how late the load generator itself started requests: latency percentiles near it measure the harness, not the target.\n",
+             Start lag is how late the load generator itself started requests: latency percentiles near it measure the harness, not the target. \
+             perfcache's p50 is mostly harness floor rather than cache time: each request is a Tokio task spawned from the generator thread, \
+             and handing it to a worker costs far more than an L1 hit, which takes well under a microsecond.\n",
             num(first, "keys"),
             READ_RATIO * 100.0,
             num(first, "rate"),
@@ -160,7 +162,10 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
     }
 
     out.push_str("\n## Hit rate per MB\n\n");
-    out.push_str("A Zipf trace replayed with cache-aside at each memory limit. Every target gets the same total budget: perfcache splits it into 4 application L1 caches of 1/8 each plus an L2 of 1/2. Used memory is what each system reports: `used_memory` for the RESP servers, accounted L1 plus L2 bytes for perfcache, which assumes worst-case table overhead.\n\n");
+    out.push_str("A Zipf trace replayed with cache-aside at each memory limit. Every target gets the same total budget: perfcache splits it into 4 application L1 caches of 1/8 each plus an L2 of 1/2. Used memory is what each system reports: `used_memory` for the RESP servers, accounted L1 plus L2 bytes for perfcache, which assumes worst-case table overhead. \
+        The limits start at 512 MiB because Dragonfly needs at least 256 MiB per thread, 512 MiB with its 2 threads. \
+        Where perfcache's hit rate per MiB is below Redis's, two costs explain it: every entry is accounted at worst-case overhead, \
+        so a budget holds fewer entries than their bytes would allow, and hot keys are stored again in each of the 4 L1 caches.\n\n");
     out.push_str("| Limit MiB | Target | Hit rate | Used MiB | Hit rate per configured MiB | Hit rate per used MiB |\n| --- | --- | --- | --- | --- | --- |\n");
     let mut efficiency: Vec<&Value> = suite("efficiency").collect();
     efficiency.sort_by_key(|r| {
