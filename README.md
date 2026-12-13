@@ -129,6 +129,13 @@ slot hashing and wire protocol, `crates/perfcache` the L1 cache and two-tier
 client, `crates/perfcache-server` the L2 server. Plans and evidence live in
 `openspec/changes/`.
 
+Lints are strict and live in the workspace `Cargo.toml`: rustc's `unsafe_code` is
+forbidden, Clippy's `pedantic` and `cargo` groups are on, and selected `nursery`
+and `restriction` lints (such as `unwrap_used` outside tests) are listed with
+their reasons. `./check` denies every warning. An exception is a local
+`#[expect(lint, reason = "...")]`, which fails once the code no longer needs it.
+`rustfmt.toml` holds the formatting options.
+
 Dependencies are locked in `Cargo.lock`. A new crate version must be at least
 7 days old: `scripts/dev-vm run scripts/dep-age` checks every locked crates.io
 package and runs as part of `./check security`. Pin an older release with
