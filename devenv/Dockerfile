@@ -11,6 +11,10 @@ RUN apt-get update -qq \
 COPY scripts/install-tools scripts/tools.lock /tmp/tools/
 RUN sh /tmp/tools/install-tools /tmp/tools/tools.lock kind && rm -rf /tmp/tools
 
+# The OpenSpec CLI for ./check, from a lockfile with integrity hashes, no package scripts.
+COPY scripts/install-openspec devenv/openspec/package.json devenv/openspec/package-lock.json /tmp/openspec/
+RUN sh /tmp/openspec/install-openspec /tmp/openspec && rm -rf /tmp/openspec
+
 # The toolchain from rust-toolchain.toml, owned by root and read-only to the user.
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 COPY rust-toolchain.toml /tmp/toolchain/

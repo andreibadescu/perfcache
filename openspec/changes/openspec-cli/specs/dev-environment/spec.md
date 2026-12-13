@@ -10,7 +10,7 @@ that `./check` and `./flow` validate every change with `openspec validate --all
 
 #### Scenario: Checks validate the changes with OpenSpec
 
-- **WHEN** `./check` runs in the development container, and `./flow` runs in the lab VM
+- **WHEN** `./check`, which `./flow` also runs, runs in the development container and in the lab VM
 - **THEN** each runs `openspec validate --all --strict`, which passes, and neither reports the CLI as unavailable
 - **AND** `openspec --version` prints 2.4.1 and `node --version` prints v26.15.0 in both places
 

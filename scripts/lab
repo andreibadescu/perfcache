@@ -74,7 +74,9 @@ run() {
 
     # Provision with the scripts of the commit under test.
     files='scripts/vm-provision scripts/tools.lock'
-    ! git -C "$root" cat-file -e "$sha:scripts/install-tools" 2>/dev/null || files="$files scripts/install-tools"
+    for file in scripts/install-tools scripts/install-openspec devenv/openspec/package.json devenv/openspec/package-lock.json; do
+        ! git -C "$root" cat-file -e "$sha:$file" 2>/dev/null || files="$files $file"
+    done
     git -C "$root" archive "$sha" $files |
         guest sh -c 'rm -rf /tmp/provision && mkdir /tmp/provision && tar -x -C /tmp/provision'
     guest sh -c 'sudo sh /tmp/provision/scripts/vm-provision /tmp/provision "$(id -un)"'

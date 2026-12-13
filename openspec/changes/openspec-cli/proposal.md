@@ -24,7 +24,7 @@ plans were reviewed by hand.
 
 ## Observable outcome
 
-`scripts/dev-vm run ./check` and `scripts/lab run REV ./flow ...` run
+`./check` in the development container and in the lab VM, and so `./flow`, run
 `openspec validate --all --strict` instead of reporting the CLI as missing, and a
 malformed change makes them fail.
 

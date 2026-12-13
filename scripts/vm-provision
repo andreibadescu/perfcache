@@ -11,6 +11,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends build-essential pkg-config git ca-certificates curl python3 >/dev/null
 sh "$root/scripts/install-tools" "$root/scripts/tools.lock"
+sh "$root/scripts/install-openspec" "$root/devenv/openspec"
 
 # Rust lives outside the clones. rust-toolchain.toml selects the toolchain.
 install -d -o "$user" -g "$user" /opt/rustup /opt/cargo
@@ -28,7 +29,7 @@ export STARTER_WORKSPACE=1
 ENV
 . /etc/profile.d/perfcache.sh
 
-for tool in jq trivy kind kubectl helm rtk tkr cargo-deny; do
+for tool in jq trivy kind kubectl helm rtk tkr cargo-deny node openspec; do
     printf '%s: ' "$tool"
     case "$tool" in
         kubectl) kubectl version --client 2>&1 | head -n 1 ;;

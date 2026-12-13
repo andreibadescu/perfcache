@@ -66,9 +66,12 @@ override there, written by the scripts, turns off port forwarding: Colima's
 | `scripts/lab delete` | Delete a kept lab VM |
 
 The development image, built from `devenv/Dockerfile`, holds the tools pinned with
-SHA-256 in `scripts/tools.lock` except kind, and the toolchain from
-`rust-toolchain.toml`. The lab VM installs the same tools, kind included, with
-`scripts/vm-provision` from the commit under test. Both set `STARTER_WORKSPACE=1`.
+SHA-256 in `scripts/tools.lock` except kind, the toolchain from
+`rust-toolchain.toml`, and the OpenSpec CLI that `./check` uses to validate
+`openspec/changes/`. OpenSpec and its dependencies are pinned with integrity hashes
+in `devenv/openspec/package-lock.json` and installed without package scripts. The
+lab VM installs the same tools, kind included, with `scripts/vm-provision` from
+the commit under test. Both set `STARTER_WORKSPACE=1`.
 The `perfcache` VM itself has no tools and does not set it.
 
 Each development container:
@@ -134,7 +137,8 @@ Dependencies are locked in `Cargo.lock`. A new crate version must be at least
 7 days old: `scripts/dev-vm run scripts/dep-age` checks every locked crates.io
 package and runs as part of `./check security`. Pin an older release with
 `cargo update -p NAME --precise VERSION`. Approved exceptions go in
-`scripts/dep-age.allow` as `name version`.
+`scripts/dep-age.allow` as `name version`. Tool exceptions are noted in
+`scripts/tools.lock`, and npm packages for OpenSpec in `devenv/openspec/EXCEPTIONS`.
 
 ## Use the L1 cache
 

@@ -42,7 +42,8 @@ start() {
 
 # Runs in the VM. The image tag is a hash of every input, so a changed input
 # needs scripts/dev-vm up before the next command.
-inputs='devenv/Dockerfile scripts/install-tools scripts/tools.lock rust-toolchain.toml'
+inputs='devenv/Dockerfile scripts/install-tools scripts/tools.lock rust-toolchain.toml
+    scripts/install-openspec devenv/openspec/package.json devenv/openspec/package-lock.json'
 guest_lib='
 fail() { printf "%s\n" "$*" >&2; exit 2; }
 [ -d "$root/.git" ] || fail "$root is not mounted in the VM. Use the checkout the VM was created from, or a VM-local clone."

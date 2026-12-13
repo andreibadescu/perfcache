@@ -1,0 +1,6 @@
+# Locked packages younger than 7 days when pinned on 2026-12-13. The owner approved
+# this exception to use the latest OpenSpec release. Remove a line once the package
+# is older than 7 days or replaced.
+# name                  version  published
+@fission-ai/openspec    2.4.1    2026-12-12T21:06:54Z
+brace-expansion         5.1.4    2026-12-07T07:39:04Z

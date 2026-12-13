@@ -21,14 +21,20 @@ install_tool() {
     tmp=$(mktemp -d)
     curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/download" "$url"
     printf '%s  %s\n' "$sum" "$tmp/download" | sha256sum -c --quiet - || fail "Checksum mismatch for $name"
-    if [ "$member" = - ]; then
-        bin=$tmp/download
-    else
-        mkdir "$tmp/x"
-        tar -xzf "$tmp/download" -C "$tmp/x" "$member"
-        bin=$tmp/x/$member
-    fi
-    install -m 0755 "$bin" "/usr/local/bin/$name"
+    case $member in
+        -) install -m 0755 "$tmp/download" "/usr/local/bin/$name" ;;
+        */)
+            # A whole distribution: unpack it into /opt/NAME and link its bin/.
+            rm -rf "/opt/$name"
+            mkdir -p "/opt/$name"
+            tar -xzf "$tmp/download" -C "/opt/$name" --strip-components=1 --no-same-owner "$member"
+            chmod -R a+rX,go-w "/opt/$name"
+            for bin in "/opt/$name"/bin/*; do ln -sf "$bin" "/usr/local/bin/${bin##*/}"; done ;;
+        *)
+            mkdir "$tmp/x"
+            tar -xzf "$tmp/download" -C "$tmp/x" "$member"
+            install -m 0755 "$tmp/x/$member" "/usr/local/bin/$name" ;;
+    esac
     rm -rf "$tmp"
     printf '%s\n' "$version" > "$stamps/$name"
 }

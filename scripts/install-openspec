@@ -1,0 +1,23 @@
+#!/bin/sh
+# Install the OpenSpec CLI pinned in devenv/openspec into /opt/openspec. Runs as root,
+# in the development image build and in the lab VM, after install-tools put node on
+# the PATH. npm ci installs exactly the lockfile, checks every integrity hash and runs
+# no package scripts.
+#
+#   install-openspec DIR   (DIR holds package.json and package-lock.json)
+set -eu
+fail() { printf '%s\n' "$*" >&2; exit 2; }
+[ "$#" -eq 1 ] || fail 'Usage: install-openspec DIR'
+[ "$(id -u)" = 0 ] || fail 'Run as root.'
+[ -f "$1/package.json" ] && [ -f "$1/package-lock.json" ] || fail "Missing package.json or package-lock.json in $1"
+command -v npm >/dev/null 2>&1 || fail 'Missing npm. Run install-tools first.'
+
+rm -rf /opt/openspec
+mkdir -p /opt/openspec
+cp "$1/package.json" "$1/package-lock.json" /opt/openspec/
+cache=$(mktemp -d)
+npm ci --prefix /opt/openspec --ignore-scripts --no-audit --no-fund --omit=dev --cache "$cache" --loglevel=error
+rm -rf "$cache"
+chmod -R a+rX,go-w /opt/openspec
+ln -sf /opt/openspec/node_modules/.bin/openspec /usr/local/bin/openspec
+openspec --version
