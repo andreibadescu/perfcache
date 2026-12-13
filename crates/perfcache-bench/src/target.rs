@@ -59,6 +59,15 @@ impl Target {
         Ok(Self::Resp { connections })
     }
 
+    /// Whether `key` is answered in process, without the network: perfcache's
+    /// synchronous L1 lookup. The RESP targets have no in-process cache.
+    pub fn cached(&self, instance: usize, key: &[u8]) -> bool {
+        match self {
+            Self::Perfcache { clients, .. } => clients[instance % INSTANCES].cached(key).is_some(),
+            Self::Resp { .. } => false,
+        }
+    }
+
     pub async fn get(&self, instance: usize, key: &[u8]) -> Result<Option<Vec<u8>>, BoxError> {
         match self {
             Self::Perfcache { clients, .. } => Ok(clients[instance % INSTANCES]

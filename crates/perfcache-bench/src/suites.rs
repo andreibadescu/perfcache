@@ -27,8 +27,14 @@ pub struct LatencyRepeat {
     pub read_misses: u64,
     pub writes: u64,
     pub errors: u64,
+    /// Reads answered in process (perfcache L1 hits), timed without starting a task.
+    pub in_process: u64,
     /// How late the generator started requests, a floor for what latency can show.
     pub start_lag_p999_us: f64,
+    /// Time from spawning a task to its first run: the harness's own cost of
+    /// starting a network request, the same for every target.
+    pub floor_p50_us: f64,
+    pub floor_p99_us: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +60,8 @@ pub struct EfficiencyResult {
     pub keys: u64,
     pub requests: u64,
     pub hits: u64,
+    /// The most hits any cache could get on this trace.
+    pub ceiling_hits: u64,
     pub memory_used_bytes: u64,
 }
 
@@ -116,9 +124,14 @@ async fn preload(target: &Arc<Target>, keys: u64) -> Result<(), BoxError> {
 struct Recorder {
     reads: Mutex<Histogram<u64>>,
     writes: Mutex<Histogram<u64>>,
+    floor: Mutex<Histogram<u64>>,
     read_misses: AtomicU64,
     errors: AtomicU64,
+    in_process: AtomicU64,
 }
+
+/// Every this many requests, the generator also measures the cost of starting a task.
+const FLOOR_SAMPLE: u64 = 100;
 
 async fn phase(
     target: &Arc<Target>,
@@ -132,8 +145,10 @@ async fn phase(
     let recorder = Arc::new(Recorder {
         reads: histogram(),
         writes: histogram(),
+        floor: histogram(),
         read_misses: AtomicU64::new(0),
         errors: AtomicU64::new(0),
+        in_process: AtomicU64::new(0),
     });
     let in_flight = Arc::new(AtomicUsize::new(0));
     let interval = Duration::from_secs_f64(1.0 / rate);
@@ -185,6 +200,34 @@ async fn phase(
             let key = zipf.key(rng.unit());
             let read = rng.unit() < READ_RATIO;
             let instance = (sent % INSTANCES as u64) as usize;
+            if sent.is_multiple_of(FLOOR_SAMPLE) {
+                let (recorder, counter) = (recorder_for_generator.clone(), counter.clone());
+                counter.fetch_add(1, Ordering::AcqRel);
+                let spawned = Instant::now();
+                runtime.spawn(async move {
+                    let nanos = u64::try_from(spawned.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    recorder
+                        .floor
+                        .lock()
+                        .expect("histogram lock")
+                        .saturating_record(nanos.max(1));
+                    counter.fetch_sub(1, Ordering::AcqRel);
+                });
+            }
+            // An application reads its L1 synchronously, so a hit costs no task.
+            if read && target_for_generator.cached(instance, &key_name(key)) {
+                let nanos = u64::try_from(due.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                recorder_for_generator
+                    .reads
+                    .lock()
+                    .expect("histogram lock")
+                    .saturating_record(nanos.max(1));
+                recorder_for_generator
+                    .in_process
+                    .fetch_add(1, Ordering::Relaxed);
+                sent += 1;
+                continue;
+            }
             let (target, recorder, counter) = (
                 target_for_generator.clone(),
                 recorder_for_generator.clone(),
@@ -236,6 +279,7 @@ async fn phase(
     let elapsed = start.elapsed();
     let reads = recorder.reads.lock().expect("histogram lock");
     let writes = recorder.writes.lock().expect("histogram lock");
+    let floor = recorder.floor.lock().expect("histogram lock");
     let us = |nanos: u64| nanos as f64 / 1_000.0;
     Ok(LatencyRepeat {
         p50_us: us(reads.value_at_quantile(0.50)),
@@ -247,7 +291,10 @@ async fn phase(
         read_misses: recorder.read_misses.load(Ordering::Relaxed),
         writes: writes.len(),
         errors: recorder.errors.load(Ordering::Relaxed),
+        in_process: recorder.in_process.load(Ordering::Relaxed),
         start_lag_p999_us: us(lag.value_at_quantile(0.999)),
+        floor_p50_us: us(floor.value_at_quantile(0.50)),
+        floor_p99_us: us(floor.value_at_quantile(0.99)),
     })
 }
 
@@ -321,8 +368,38 @@ pub async fn efficiency(
         keys,
         requests: measured,
         hits,
+        ceiling_hits: ceiling_hits(&zipf, warm, measured),
         memory_used_bytes,
     })
+}
+
+const REPLAY_WORKERS: u64 = 128;
+
+/// The keys worker `worker` reads in a replay with `seed`, the same sequence `replay` uses.
+fn trace(zipf: &Zipf, requests: u64, seed: u64, worker: u64) -> impl Iterator<Item = u64> + '_ {
+    let mut rng = Rng::new(seed * 1_000 + worker);
+    (0..requests / REPLAY_WORKERS).map(move |_| zipf.key(rng.unit()))
+}
+
+/// An unbounded cache misses only a key's first read. Each key first read in the
+/// measured phase costs one miss however the workers interleave, so measured
+/// requests minus those keys bounds every cache's hits.
+fn ceiling_hits(zipf: &Zipf, warm: u64, measured: u64) -> u64 {
+    let mut seen = std::collections::HashSet::new();
+    for worker in 0..REPLAY_WORKERS {
+        seen.extend(trace(zipf, warm, 1, worker));
+    }
+    let mut requests = 0;
+    let mut new_keys = std::collections::HashSet::new();
+    for worker in 0..REPLAY_WORKERS {
+        for key in trace(zipf, measured, 2, worker) {
+            requests += 1;
+            if !seen.contains(&key) {
+                new_keys.insert(key);
+            }
+        }
+    }
+    requests - new_keys.len() as u64
 }
 
 async fn replay(
@@ -331,15 +408,12 @@ async fn replay(
     requests: u64,
     seed: u64,
 ) -> Result<u64, BoxError> {
-    const WORKERS: u64 = 128;
     let mut tasks = JoinSet::new();
-    for worker in 0..WORKERS {
+    for worker in 0..REPLAY_WORKERS {
         let (target, zipf) = (target.clone(), zipf.clone());
         tasks.spawn(async move {
-            let mut rng = Rng::new(seed * 1_000 + worker);
             let mut hits = 0;
-            for _ in 0..requests / WORKERS {
-                let key = zipf.key(rng.unit());
+            for key in trace(&zipf, requests, seed, worker) {
                 let name = key_name(key);
                 if target.get(worker as usize, &name).await?.is_some() {
                     hits += 1;
@@ -387,6 +461,7 @@ impl LatencyResult {
                     "p50_us": r.p50_us, "p99_us": r.p99_us, "p999_us": r.p999_us, "max_us": r.max_us,
                     "throughput": r.throughput, "reads": r.reads, "read_misses": r.read_misses,
                     "writes": r.writes, "errors": r.errors, "start_lag_p999_us": r.start_lag_p999_us,
+                    "in_process": r.in_process, "floor_p50_us": r.floor_p50_us, "floor_p99_us": r.floor_p99_us,
                 })
             })
             .collect();
@@ -404,7 +479,7 @@ impl EfficiencyResult {
     pub fn to_json(&self) -> Value {
         json!({
             "limit_mib": self.limit_mib, "keys": self.keys, "requests": self.requests,
-            "hits": self.hits, "memory_used_bytes": self.memory_used_bytes,
+            "hits": self.hits, "ceiling_hits": self.ceiling_hits, "memory_used_bytes": self.memory_used_bytes,
         })
     }
 }
@@ -424,7 +499,10 @@ mod tests {
             read_misses: 0,
             writes: 5,
             errors,
+            in_process: 0,
             start_lag_p999_us: 1.0,
+            floor_p50_us: 1.0,
+            floor_p99_us: 2.0,
         }
     }
 
@@ -441,5 +519,18 @@ mod tests {
             result(3).check_errors(),
             Err("3 of 203 requests failed over 2 repeats".to_owned())
         );
+    }
+
+    #[test]
+    fn ceiling_counts_only_first_reads_of_new_keys() {
+        // Two keys, almost every read hits key 0.
+        let zipf = Zipf::new(2, 4.0);
+        let measured = REPLAY_WORKERS * 50;
+        let ceiling = ceiling_hits(&zipf, REPLAY_WORKERS * 50, measured);
+        // Both keys appear in the warm-up, so every measured read could hit.
+        assert_eq!(ceiling, measured);
+        // Without a warm-up, at most two first reads miss.
+        let cold = ceiling_hits(&zipf, 0, measured);
+        assert!((measured - 2..measured).contains(&cold), "{cold}");
     }
 }

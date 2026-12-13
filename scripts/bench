@@ -24,7 +24,8 @@ if [ "${BENCH_QUICK:-0}" = 1 ]; then
 else
     latency_args='--keys 1000000 --rate 30000 --duration-s 10 --repeats 5'
     stampede_args='--repeats 5'
-    efficiency_args='--keys 4000000 --requests 2000000'
+    # About 2 million distinct keys, 2.1 GiB in Redis, so every target evicts at both limits.
+    efficiency_args='--keys 16000000 --requests 8000000'
 fi
 
 out=$PWD/.artifacts/bench/$(date -u +%Y%m%dT%H%M%SZ)

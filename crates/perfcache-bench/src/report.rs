@@ -93,16 +93,17 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
             out,
             "Zipf s = {ZIPF_S} over {} keys, values 100 to 1,000 bytes, {:.0}% reads, {:.0} requests/s for {:.0} s, {repeats} repeats. \
              Latency runs from each request's scheduled start. Values are the median of the repeats; the spread is the p99 range. \
-             Start lag is how late the load generator itself started requests: latency percentiles near it measure the harness, not the target. \
-             perfcache's p50 is mostly harness floor rather than cache time: each request is a Tokio task spawned from the generator thread, \
-             and handing it to a worker costs far more than an L1 hit, which takes well under a microsecond.\n",
+             Start lag is how late the load generator itself started requests. \
+             perfcache reads that hit an L1 are answered in process on the generator thread, as an application reads its cache, and the in-process column shows their share. \
+             Every request that needs the network, for every target, starts as a Tokio task; the harness floor is the measured time from spawning such a task to its first run, \
+             so network latencies near it measure the harness, not the target.\n",
             num(first, "keys"),
             READ_RATIO * 100.0,
             num(first, "rate"),
             num(first, "duration_s"),
         );
     }
-    out.push_str("| Target | p50 µs | p99 µs | p999 µs | Throughput req/s | p99 spread µs | Read misses | Errors | Start lag p999 µs |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
+    out.push_str("| Target | p50 µs | p99 µs | p999 µs | Throughput req/s | p99 spread µs | Reads in process | Read misses | Errors | Start lag p999 µs | Harness floor p50 / p99 µs |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for r in suite("latency") {
         let rows = r.pointer("/latency/repeats").and_then(Value::as_array);
         match (rows, failed(r)) {
@@ -111,21 +112,24 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
                 let sum = |key| column(rows, key).iter().sum::<f64>();
                 let _ = writeln!(
                     out,
-                    "| {} | {:.1} | {:.1} | {:.1} | {:.0} | {low:.1}–{high:.1} | {:.2}% | {} | {:.1} |",
+                    "| {} | {:.1} | {:.1} | {:.1} | {:.0} | {low:.1}–{high:.1} | {:.1}% | {:.2}% | {} | {:.1} | {:.1} / {:.1} |",
                     text(r, "target"),
                     median(column(rows, "p50_us")),
                     median(column(rows, "p99_us")),
                     median(column(rows, "p999_us")),
                     median(column(rows, "throughput")),
+                    100.0 * sum("in_process") / sum("reads").max(1.0),
                     100.0 * sum("read_misses") / sum("reads").max(1.0),
                     sum("errors"),
-                    median(column(rows, "start_lag_p999_us"))
+                    median(column(rows, "start_lag_p999_us")),
+                    median(column(rows, "floor_p50_us")),
+                    median(column(rows, "floor_p99_us"))
                 );
             }
             (_, reason) => {
                 let _ = writeln!(
                     out,
-                    "| {} | failed: {} | | | | | | | |",
+                    "| {} | failed: {} | | | | | | | | | |",
                     text(r, "target"),
                     reason.unwrap_or_default()
                 );
@@ -170,8 +174,10 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
     out.push_str("A Zipf trace replayed with cache-aside at each memory limit. Every target gets the same total budget: perfcache splits it into 4 application L1 caches of 1/8 each plus an L2 of 1/2. Used memory is what each system reports: `used_memory` for the RESP servers, accounted L1 plus L2 bytes for perfcache, which assumes worst-case table overhead. \
         The limits start at 512 MiB because Dragonfly needs at least 256 MiB per thread, 512 MiB with its 2 threads. \
         Where perfcache's hit rate per MiB is below Redis's, two costs explain it: every entry is accounted at worst-case overhead, \
-        so a budget holds fewer entries than their bytes would allow, and hot keys are stored again in each of the 4 L1 caches.\n\n");
-    out.push_str("| Limit MiB | Target | Hit rate | Used MiB | Hit rate per configured MiB | Hit rate per used MiB |\n| --- | --- | --- | --- | --- | --- |\n");
+        so a budget holds fewer entries than their bytes would allow, and hot keys are stored again in each of the 4 L1 caches. \
+        The ceiling is the best hit rate any cache could reach on the trace: every key's first read misses. \
+        A target that used less than 90% of its limit never had to evict, so its row measures footprint, not eviction, and is marked.\n\n");
+    out.push_str("| Limit MiB | Target | Hit rate | Ceiling | Used MiB | Hit rate per configured MiB | Hit rate per used MiB |\n| --- | --- | --- | --- | --- | --- | --- |\n");
     let mut efficiency: Vec<&Value> = suite("efficiency").collect();
     efficiency.sort_by_key(|r| {
         (
@@ -187,11 +193,18 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
                 let rate = num(e, "hits") / num(e, "requests").max(1.0);
                 let used = num(e, "memory_used_bytes") / f64::from(1 << 20);
                 let limit = num(e, "limit_mib");
+                let ceiling = num(e, "ceiling_hits") / num(e, "requests").max(1.0);
+                let evicted = if used >= 0.9 * limit {
+                    ""
+                } else {
+                    " (did not fill its limit)"
+                };
                 let _ = writeln!(
                     out,
-                    "| {limit:.0} | {} | {:.2}% | {used:.1} | {:.3}% | {:.3}% |",
+                    "| {limit:.0} | {}{evicted} | {:.2}% | {:.2}% | {used:.1} | {:.3}% | {:.3}% |",
                     text(r, "target"),
                     rate * 100.0,
+                    ceiling * 100.0,
                     rate * 100.0 / limit,
                     rate * 100.0 / used.max(0.001)
                 );
@@ -199,7 +212,7 @@ pub fn render(dir: &Path) -> Result<(String, usize), Box<dyn std::error::Error>>
             (_, reason) => {
                 let _ = writeln!(
                     out,
-                    "| | {} | failed: {} | | | |",
+                    "| | {} | failed: {} | | | | |",
                     text(r, "target"),
                     reason.unwrap_or_default()
                 );
