@@ -279,6 +279,7 @@ dependencies = [
 name = "perfcache-core"
 version = "0.1.0"
 dependencies = [
+ "hashbrown",
  "proptest",
  "twox-hash",
 ]

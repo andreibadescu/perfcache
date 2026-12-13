@@ -8,8 +8,9 @@ use std::sync::{
 };
 
 use hashbrown::HashTable;
-use perfcache_core::policy::{Evicted, NodeId};
-use perfcache_core::{FrequencySketch, Policy};
+use perfcache_core::Policy;
+use perfcache_core::bounded::{self, Bounded, Stored};
+use perfcache_core::policy::NodeId;
 
 use crate::buffer::{READ_BUFFER_SIZE, ReadBuffer};
 use crate::load::Loads;
@@ -60,127 +61,14 @@ pub(crate) struct Shard<K, V> {
     slots: AtomicUsize,
 }
 
-/// Bytes the table and policy allocate, whatever they hold.
-fn structure<K, V>(map: &HashTable<Entry<K, V>>, policy: &Policy) -> u64 {
-    (map.allocation_size() + policy.allocation_size()) as u64
-}
-
-/// Moves evicted entries out of the table into `removed`, so they drop later.
-fn take_evicted<K, V>(
-    map: &mut HashTable<Entry<K, V>>,
-    evicted: &[Evicted],
-    removed: &mut Vec<Entry<K, V>>,
-) {
-    for Evicted { id, hash } in evicted {
-        if let Ok(occupied) = map.find_entry(*hash, |e| e.node == *id) {
-            removed.push(occupied.remove().0);
-        }
+impl<K, V> Stored for Entry<K, V> {
+    fn hash(&self) -> u64 {
+        self.hash
     }
-}
 
-/// Bytes of table and policy each entry needs at the least, with the table full.
-fn least_structure_per_entry<K, V>() -> u64 {
-    // A full table has 8/7 slots per entry, each with a control byte.
-    let table = (size_of::<Entry<K, V>>() + 1) * 8 / 7;
-    (table + Policy::NODE_BYTES + size_of::<NodeId>() + FrequencySketch::BYTES_PER_ENTRY) as u64
-}
-
-/// The policy's capacity: what the structures leave of the budget, but no more than
-/// the entries could ever use once the structures have grown for them. Without
-/// that cap a filling shard would size its window and protected segments for room
-/// the structures will take back, and keys read only while it fills would sit in an
-/// oversized window instead of reaching the protected segment.
-fn entry_capacity<K, V>(budget: u64, map: &HashTable<Entry<K, V>>, policy: &Policy) -> u64 {
-    let left = budget.saturating_sub(structure(map, policy));
-    let Some(average) = policy.weight().checked_div(policy.len() as u64) else {
-        return left;
-    };
-    let most = u128::from(budget) * u128::from(average)
-        / u128::from(average + least_structure_per_entry::<K, V>());
-    left.min(u64::try_from(most).unwrap_or(u64::MAX))
-}
-
-/// Sets the policy's capacity for the current structures and entries, evicting
-/// until the entries fit. Call it after anything that can grow the table or the policy.
-fn fit<K, V>(
-    budget: u64,
-    map: &mut HashTable<Entry<K, V>>,
-    policy: &mut Policy,
-    evicted: &mut Vec<Evicted>,
-    removed: &mut Vec<Entry<K, V>>,
-) {
-    let start = evicted.len();
-    policy.set_capacity(entry_capacity(budget, map, policy), evicted);
-    take_evicted(map, &evicted[start..], removed);
-}
-
-/// Makes sure the table can take one more entry, growing only when the live entries
-/// need it and the budget can pay for it.
-///
-/// hashbrown doubles a table whose free slots are used up unless at most half of it
-/// is live, and removed entries use up free slots. While the live entries plus an
-/// eighth still fit, the table is rebuilt at its size instead, which clears them. A
-/// larger table, and the policy reserved to match it, must fit in the budget with
-/// the entries; if not, the policy's next victims are evicted until the live entries
-/// fit the current size. The structures therefore only grow when affordable.
-fn reserve_one<K, V>(
-    budget: u64,
-    slots: &mut usize,
-    map: &mut HashTable<Entry<K, V>>,
-    policy: &mut Policy,
-    evicted: &mut Vec<Evicted>,
-    removed: &mut Vec<Entry<K, V>>,
-) -> bool {
-    if map.len() < map.capacity() {
-        return true;
+    fn node(&self) -> NodeId {
+        self.node
     }
-    let needed = |live: usize| live + live / 8 + 1;
-    if needed(map.len()) > *slots && grow_affordable(budget, *slots, map, policy) {
-        let fresh = HashTable::<Entry<K, V>>::with_capacity(needed(map.len()));
-        let grown = fresh.capacity();
-        rebuild(map, fresh);
-        policy.reserve(grown + 1);
-        *slots = grown;
-        return true;
-    }
-    if *slots == 0 {
-        // Not even a first table fits the budget.
-        return false;
-    }
-    while !map.is_empty() && needed(map.len()) > *slots {
-        let start = evicted.len();
-        policy.evict_one(evicted);
-        take_evicted(map, &evicted[start..], removed);
-    }
-    rebuild(map, HashTable::with_capacity(*slots));
-    true
-}
-
-/// Whether the budget can pay for the table to grow, checked before allocating.
-///
-/// The live entries plus an eighth need at most 9/7 of the current slots, so the
-/// buckets double and the new table allocates at most twice the current one, or
-/// a first table of at most 8 buckets. The policy is reserved for the doubled slots.
-fn grow_affordable<K, V>(
-    budget: u64,
-    slots: usize,
-    map: &HashTable<Entry<K, V>>,
-    policy: &Policy,
-) -> bool {
-    let current = map.allocation_size() as u64;
-    // A first table has at most 8 buckets, each with a control byte, plus a group.
-    let first = (8 * (size_of::<Entry<K, V>>() + 1) + 16) as u64;
-    let table = if current == 0 { first } else { 2 * current };
-    let grown_slots = (2 * slots).max(slots + 8);
-    let after = table + policy.allocation_for(grown_slots + 1) as u64;
-    policy.weight() + after <= budget
-}
-
-fn rebuild<K, V>(map: &mut HashTable<Entry<K, V>>, mut fresh: HashTable<Entry<K, V>>) {
-    for entry in map.drain() {
-        fresh.insert_unique(entry.hash, entry, |e| e.hash);
-    }
-    *map = fresh;
 }
 
 /// What an insert did. Everything it took out of the cache is returned, so user
@@ -203,7 +91,7 @@ impl<K: Eq, V: Clone> Shard<K, V> {
         let map = HashTable::new();
         let mut policy = Policy::new(budget);
         policy.set_capacity(
-            budget.saturating_sub(structure(&map, &policy)),
+            budget.saturating_sub(bounded::structure(&map, &policy)),
             &mut Vec::new(),
         );
         Self {
@@ -255,10 +143,16 @@ impl<K: Eq, V: Clone> Shard<K, V> {
         let mut evicted = Vec::new();
         let mut removed = Vec::new();
         let mut replaced = None;
-        let (map, policy) = (&mut *map, &mut *policy);
-        let kept = if let Ok(mut occupied) = map.find_entry(hash, |e| e.key == key) {
+        let mut slots = self.slots.load(Ordering::Relaxed);
+        let mut table = Bounded {
+            table: &mut *map,
+            policy: &mut policy,
+            budget: self.budget,
+            slots: &mut slots,
+        };
+        let kept = if let Ok(mut occupied) = table.table.find_entry(hash, |e| e.key == key) {
             let node = occupied.get().node;
-            if policy.update(node, weight, &mut evicted) {
+            if table.policy.update(node, weight, &mut evicted) {
                 let entry = occupied.get_mut();
                 let old = std::mem::replace(&mut entry.value, value);
                 entry.expires_at = expires_at;
@@ -270,21 +164,12 @@ impl<K: Eq, V: Clone> Shard<K, V> {
                 replaced = Some((key, value));
                 None
             }
-        } else if let Some(node) = policy.insert(hash, weight, &mut evicted) {
-            take_evicted(map, &evicted, &mut removed);
+        } else if let Some(node) = table.policy.insert(hash, weight, &mut evicted) {
+            table.take_evicted(&evicted, &mut removed);
             let before = evicted.len();
-            let mut slots = self.slots.load(Ordering::Relaxed);
-            let room = reserve_one(
-                self.budget,
-                &mut slots,
-                map,
-                policy,
-                &mut evicted,
-                &mut removed,
-            );
-            self.slots.store(slots, Ordering::Relaxed);
+            let room = table.reserve_one(&mut evicted, &mut removed);
             if !room {
-                policy.remove(node);
+                table.policy.remove(node);
             }
             if !room || evicted[before..].iter().any(|e| e.id == node) {
                 replaced = Some((key, value));
@@ -298,18 +183,19 @@ impl<K: Eq, V: Clone> Shard<K, V> {
                     expires_at,
                     refresh_at,
                 };
-                map.insert_unique(hash, entry, |e| e.hash);
+                table.table.insert_unique(hash, entry, |e| e.hash);
                 Some(node)
             }
         } else {
             replaced = Some((key, value));
             None
         };
-        take_evicted(map, &evicted, &mut removed);
+        table.take_evicted(&evicted, &mut removed);
         // The write may have grown the policy or the table, which leaves less of the
         // capacity for entries, possibly not enough for this one.
         let before = evicted.len();
-        fit(self.budget, map, policy, &mut evicted, &mut removed);
+        table.fit(&mut evicted, &mut removed);
+        self.slots.store(slots, Ordering::Relaxed);
         let stored = kept.is_some_and(|node| evicted[before..].iter().all(|e| e.id != node));
         Inserted {
             stored,
@@ -349,7 +235,9 @@ impl<K, V> Shard<K, V> {
         policy.clear();
         let old = std::mem::take(&mut *map);
         self.slots.store(0, Ordering::Relaxed);
-        let capacity = self.budget.saturating_sub(structure(&map, &policy));
+        let capacity = self
+            .budget
+            .saturating_sub(bounded::structure(&map, &policy));
         policy.set_capacity(capacity, &mut Vec::new());
         old
     }
@@ -367,7 +255,7 @@ impl<K, V> Shard<K, V> {
     pub(crate) fn memory_used(&self) -> u64 {
         let map = self.read_map();
         let policy = self.lock_policy();
-        policy.weight() + structure(&map, &policy) + self.reads.allocation_size() as u64
+        policy.weight() + bounded::structure(&map, &policy) + self.reads.allocation_size() as u64
     }
 
     pub(crate) fn len(&self) -> usize {

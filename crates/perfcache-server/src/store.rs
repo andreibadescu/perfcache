@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use hashbrown::HashTable;
-use perfcache_core::policy::{Evicted, NodeId};
+use perfcache_core::bounded::{self, Bounded, Stored};
+use perfcache_core::policy::NodeId;
 use perfcache_core::slot::{key_hash, slot_of_hash};
 use perfcache_core::{FrequencySketch, Policy};
 
@@ -47,106 +48,33 @@ impl Shard {
             budget,
             slots: 0,
         };
-        shard.fit(&mut Vec::new());
+        shard.bounded().fit(&mut Vec::new(), &mut Vec::new());
         shard
+    }
+
+    /// The table and policy with the budget they share.
+    fn bounded(&mut self) -> Bounded<'_, Entry> {
+        Bounded {
+            table: &mut self.table,
+            policy: &mut self.policy,
+            budget: self.budget,
+            slots: &mut self.slots,
+        }
     }
 
     /// Bytes the table and policy allocate, whatever they hold.
     fn structure(&self) -> u64 {
-        (self.table.allocation_size() + self.policy.allocation_size()) as u64
+        bounded::structure(&self.table, &self.policy)
+    }
+}
+
+impl Stored for Entry {
+    fn hash(&self) -> u64 {
+        self.hash
     }
 
-    /// Removes evicted entries from the table.
-    fn drop_evicted(&mut self, evicted: &[Evicted]) {
-        for Evicted { id, hash } in evicted {
-            if let Ok(occupied) = self.table.find_entry(*hash, |e| e.node == *id) {
-                occupied.remove();
-            }
-        }
-    }
-
-    /// The policy's capacity: what the structures leave of the budget, but no more
-    /// than the entries could ever use once the structures have grown for them, so
-    /// a filling shard sizes its window and protected segments for its steady state.
-    fn entry_capacity(&self) -> u64 {
-        // A full table has 8/7 slots per entry, each with a control byte.
-        let least = ((size_of::<Entry>() + 1) * 8 / 7
-            + Policy::NODE_BYTES
-            + size_of::<NodeId>()
-            + FrequencySketch::BYTES_PER_ENTRY) as u64;
-        let left = self.budget.saturating_sub(self.structure());
-        let Some(average) = self.policy.weight().checked_div(self.policy.len() as u64) else {
-            return left;
-        };
-        let most = u128::from(self.budget) * u128::from(average) / u128::from(average + least);
-        left.min(u64::try_from(most).unwrap_or(u64::MAX))
-    }
-
-    /// Sets the policy's capacity for the current structures and entries, evicting
-    /// until the entries fit. Call it after anything that can grow the table or the policy.
-    fn fit(&mut self, evicted: &mut Vec<Evicted>) {
-        let start = evicted.len();
-        let capacity = self.entry_capacity();
-        self.policy.set_capacity(capacity, evicted);
-        self.drop_evicted(&evicted[start..]);
-    }
-
-    /// Makes sure the table can take one more entry, growing only when the live
-    /// entries need it and the budget can pay for it.
-    ///
-    /// hashbrown doubles a table whose free slots are used up unless at most half
-    /// of it is live, and removed entries use up free slots. While the live entries
-    /// plus an eighth still fit, the table is rebuilt at its size instead, which
-    /// clears them. A larger table, and the policy reserved to match it, must fit in
-    /// the budget with the entries; if not, the policy's next victims are evicted
-    /// until the live entries fit the current size. The structures therefore only
-    /// grow when affordable and never outgrow the budget.
-    fn reserve_one(&mut self, evicted: &mut Vec<Evicted>) -> bool {
-        if self.table.len() < self.table.capacity() {
-            return true;
-        }
-        let needed = |live: usize| live + live / 8 + 1;
-        if needed(self.table.len()) > self.slots && self.grow_affordable() {
-            let fresh = HashTable::<Entry>::with_capacity(needed(self.table.len()));
-            let slots = fresh.capacity();
-            self.rebuild(fresh);
-            self.policy.reserve(slots + 1);
-            self.slots = slots;
-            return true;
-        }
-        if self.slots == 0 {
-            // Not even a first table fits the budget.
-            return false;
-        }
-        while !self.table.is_empty() && needed(self.table.len()) > self.slots {
-            let start = evicted.len();
-            self.policy.evict_one(evicted);
-            self.drop_evicted(&evicted[start..]);
-        }
-        self.rebuild(HashTable::with_capacity(self.slots));
-        true
-    }
-
-    /// Whether the budget can pay for the table to grow, checked before allocating.
-    ///
-    /// The live entries plus an eighth need at most 9/7 of the current slots, so
-    /// the buckets double and the new table allocates at most twice the current
-    /// one, or one small first table. The policy is reserved for the doubled slots.
-    fn grow_affordable(&self) -> bool {
-        let current = self.table.allocation_size() as u64;
-        // A first table has at most 8 buckets, each with a control byte, plus a group.
-        let first = (8 * (size_of::<Entry>() + 1) + 16) as u64;
-        let table = if current == 0 { first } else { 2 * current };
-        let grown_slots = (2 * self.slots).max(self.slots + 8);
-        let after = table + self.policy.allocation_for(grown_slots + 1) as u64;
-        self.policy.weight() + after <= self.budget
-    }
-
-    fn rebuild(&mut self, mut fresh: HashTable<Entry>) {
-        for entry in self.table.drain() {
-            fresh.insert_unique(entry.hash, entry, |e| e.hash);
-        }
-        self.table = fresh;
+    fn node(&self) -> NodeId {
+        self.node
     }
 }
 
@@ -258,6 +186,7 @@ impl Store {
         let version = self.version.fetch_add(1, Ordering::Relaxed) + 1;
         let shard = &mut *shard;
         let mut evicted = Vec::new();
+        let mut removed = Vec::new();
         let kept = if let Ok(mut occupied) = shard.table.find_entry(hash, |e| *e.key == *key) {
             let node = occupied.get().node;
             if shard.policy.update(node, weight, &mut evicted) {
@@ -275,9 +204,9 @@ impl Store {
                 .policy
                 .insert(hash, weight, &mut evicted)
                 .and_then(|node| {
-                    shard.drop_evicted(&evicted);
+                    shard.bounded().take_evicted(&evicted, &mut removed);
                     let before = evicted.len();
-                    if !shard.reserve_one(&mut evicted) {
+                    if !shard.bounded().reserve_one(&mut evicted, &mut removed) {
                         shard.policy.remove(node);
                         return None;
                     }
@@ -296,11 +225,11 @@ impl Store {
                     Some(node)
                 })
         };
-        shard.drop_evicted(&evicted);
+        shard.bounded().take_evicted(&evicted, &mut removed);
         // The write may have grown the policy or the table, which leaves less of the
         // budget for entries, possibly not enough for this one.
         let before = evicted.len();
-        shard.fit(&mut evicted);
+        shard.bounded().fit(&mut evicted, &mut removed);
         let stored = kept.is_some_and(|node| evicted[before..].iter().all(|e| e.id != node));
         self.evictions
             .fetch_add(evicted.len() as u64, Ordering::Relaxed);
