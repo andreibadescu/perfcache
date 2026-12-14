@@ -36,6 +36,13 @@ On the macOS host, install Colima, then:
 Everything builds and runs in the development container. See
 [Development](docs/src/development.md) before changing anything.
 
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you explicitly state otherwise,
+any contribution you submit for inclusion in perfcache, as defined in the Apache-2.0
+license, is dual licensed as above, without any additional terms or conditions.
+
 <!-- ANCHOR: verify -->
 ## Verify
 
