@@ -5,7 +5,8 @@
   `appVersion`, so a tag cannot publish an image the chart does not point to.
 - **Image.** A matrix of `ubuntu-24.04` and `ubuntu-24.04-arm` builds each
   platform natively with `docker/build-push-action`, pushes it by digest with
-  `provenance: mode=max` and `sbom: true`, and hands the digest on. A final job
+  `provenance: mode=max` and an SBOM from the pinned scanner, and hands the
+  digest on. A final job
   joins the digests with `docker buildx imagetools create` under `X.Y.Z` and
   `X.Y`, and signs the index digest with `cosign sign` keylessly. No `latest` tag:
   users pin a version or a digest.
@@ -28,7 +29,8 @@
   added the Rust image's packages without the crates. The crates are pinned by
   `Cargo.lock` in the tagged source and checked by `./check security` before a
   release; embedding them with cargo-auditable is a possible follow-up.
-- **Release.** `gh release create --verify-tag` with the four files and notes that
+- **Release.** `gh release create --verify-tag` with the six files (two archives,
+  their checksums and signature bundles) and notes that
   name the image digest and how to verify it.
 - **Hardening.** `permissions: {}` at the top; per job only `contents: read`,
   `packages: write`, `id-token: write` or `contents: write` as needed. Checkout

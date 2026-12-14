@@ -42,10 +42,12 @@ jobs:
             echo 'The repository is private: make it public before releasing.' >&2
             exit 1
           fi
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>view.err; then
             echo "$GITHUB_REF_NAME is already released: release a new version instead." >&2
             exit 1
           fi
+          # Only "release not found" means unreleased; any other error stops the run.
+          grep -q 'release not found' view.err || { cat view.err >&2; exit 1; }
       - name: Tag matches the versions
         run: scripts/release-version "$GITHUB_REF_NAME"
       - name: Tests
@@ -101,7 +103,7 @@ jobs:
         with:
           name: digest-${{ matrix.arch }}
           path: digests/${{ matrix.arch }}
-          retention-days: 1
+          retention-days: 7
 
   publish-image:
     needs: image
@@ -223,7 +225,7 @@ jobs:
         with:
           name: binary-${{ matrix.arch }}
           path: dist/
-          retention-days: 1
+          retention-days: 7
 
   release:
     needs: [binaries, publish-image, chart]

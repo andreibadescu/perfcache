@@ -28,8 +28,10 @@ refuses a version that already has a release.
    `git tag -s vX.Y.Z -m "perfcache X.Y.Z" SHA` and `git push origin vX.Y.Z`.
 5. Follow the run with `gh run watch`. The workflow refuses a tag that does not
    match the versions and publishes nothing before the tests pass. If a later
-   job fails, the image may already be published: fix the cause and use "Re-run
-   failed jobs" on the same run.
+   job fails for an outside reason, the image may already be published: use
+   "Re-run failed jobs" on the same run within 7 days, while its artifacts are
+   kept. A fix in the code needs a new patch version, because a re-run builds
+   the tagged commit.
 6. After the first release, make the `perfcache` and `charts/perfcache`
    packages public, on each package's settings page under your account's
    packages; GHCR creates them private, and making a package public cannot be
