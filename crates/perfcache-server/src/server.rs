@@ -704,8 +704,10 @@ impl Connection<'_> {
 }
 
 /// Makes room for the rest of a large frame that has started, reserved once and
-/// exactly, or else for one more chunk. Amortized growth could double the buffer
-/// past the frame limit. A large buffer is given back once no large frame arrives.
+/// exactly with a chunk to spare, so amortized growth cannot double the buffer
+/// past the frame limit. Otherwise makes room for one more chunk; the partial
+/// frame left is small, so the buffer stays a few chunks long. A large buffer is
+/// given back once no large frame arrives.
 fn reserve_read(buffer: &mut Vec<u8>) {
     match protocol::declared_len(buffer) {
         Some(total) if total > buffer.len() + READ_CHUNK => {
@@ -715,7 +717,7 @@ fn reserve_read(buffer: &mut Vec<u8>) {
             if buffer.capacity() > READ_BUFFER_KEEP {
                 buffer.shrink_to(buffer.len() + READ_CHUNK);
             }
-            buffer.reserve_exact(READ_CHUNK);
+            buffer.reserve(READ_CHUNK);
         }
     }
 }
