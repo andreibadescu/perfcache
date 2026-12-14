@@ -813,10 +813,10 @@ async fn write_loop(
     writer.shutdown().await
 }
 
-/// Moves a reply into an empty write buffer rather than copying it, so a large
-/// reply is never held twice.
+/// Moves a large reply into an empty write buffer rather than copying it, so it is
+/// never held twice. Small replies are copied, so the buffer keeps its capacity.
 fn take_reply(buffer: &mut Vec<u8>, bytes: Vec<u8>) {
-    if buffer.is_empty() {
+    if buffer.is_empty() && bytes.len() >= FLUSH_BYTES {
         *buffer = bytes;
     } else {
         buffer.extend_from_slice(&bytes);
