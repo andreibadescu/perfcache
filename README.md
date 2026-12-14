@@ -21,6 +21,7 @@ The pages read as Markdown too:
 - [Development](docs/src/development.md): the development and lab VMs, isolation and commands
 - [L1 cache](docs/src/l1-cache.md), [L2 server](docs/src/server.md),
   [Command line](docs/src/cli.md) and [Two-tier client](docs/src/client.md)
+- [Deploy](docs/src/deploy.md): container image, Helm chart and `kubectl` manifest
 - [Benchmarks](docs/src/benchmarks.md): method, results and limits
 
 ## Quick start

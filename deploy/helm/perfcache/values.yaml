@@ -1,0 +1,71 @@
+# Defaults follow the tuning guide: https://github.com/andreibadescu/perfcache/blob/main/docs/src/tuning.md
+
+image:
+  repository: ghcr.io/andreibadescu/perfcache
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # When set, the image is pulled by digest, for example sha256:...
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Server settings, passed as PERFCACHE_* environment variables. See the L2 server
+# and Tuning pages for each one.
+server:
+  memoryLimit: 256Mi
+  maxConnections: 128
+  maxFrame: 2Mi
+  maxValueSize: 1Mi
+  invalidationQueue: 10000
+  shards: 64
+  # Below terminationGracePeriodSeconds.
+  drainTimeout: 20s
+  handshakeTimeout: 10s
+  logFormat: json
+  # Extra environment variables for the container.
+  extraEnv: []
+
+# For the defaults above: twice the 256 MiB of entries for the allocator plus
+# 128 idle connections (request), and 2 × 256 MiB + 128 × 6.3125 MiB, the worst
+# case at 2 MiB frames and 1 MiB values (limit). Resize with the server values.
+resources:
+  requests:
+    cpu: "1"
+    memory: 576Mi
+  limits:
+    cpu: "2"
+    memory: 1408Mi
+
+terminationGracePeriodSeconds: 30
+
+service:
+  type: ClusterIP
+  port: 7470
+  httpPort: 7471
+
+# The server has no authentication, so only these peers reach the client port.
+networkPolicy:
+  enabled: true
+  # NetworkPolicy peers allowed on the client port. The default admits every pod
+  # in the release's namespace.
+  clients:
+    - podSelector: {}
+  # Peers allowed on the health and metrics port. Empty admits every source,
+  # which includes kubelet probes and Prometheus.
+  http: []
+
+serviceMonitor:
+  # Needs the Prometheus Operator's CRDs.
+  enabled: false
+  interval: 30s
+  labels: {}
+
+prometheusRule:
+  # Needs the Prometheus Operator's CRDs.
+  enabled: false
+  labels: {}
+
+podLabels: {}
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

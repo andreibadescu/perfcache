@@ -1,0 +1,34 @@
+{{- if .Values.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "perfcache.fullname" . }}
+  labels:
+    {{- include "perfcache.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: perfcache
+      rules:
+        - alert: PerfcacheClientResets
+          expr: increase(perfcache_resets_sent_total[15m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Clients cannot keep up with invalidations and clear their L1
+        - alert: PerfcacheConnectionsRefused
+          expr: increase(perfcache_connections_refused_total[5m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Connections refused at --max-connections
+        - alert: PerfcacheFrameErrors
+          expr: increase(perfcache_frame_errors_total[10m]) > 10
+          labels:
+            severity: warning
+          annotations:
+            summary: Clients sent bad or unexpected frames
+{{- end }}

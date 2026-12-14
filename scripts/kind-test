@@ -1,0 +1,89 @@
+#!/bin/sh
+# Build and scan the image, then install the Helm chart and apply the plain
+# manifest on a kind cluster and use them with the CLI from inside the cluster.
+# Runs in the lab VM, which deletes everything afterwards:
+#
+#   scripts/lab run HEAD scripts/kind-test
+#
+# Writes the image archive, its SBOM and the drain log to .artifacts/.
+set -eu
+cd "$(dirname "$0")/.."
+[ "${STARTER_WORKSPACE:-}" = 1 ] || { echo 'Run in the lab VM: scripts/lab run HEAD scripts/kind-test' >&2; exit 2; }
+version=$(sed -n 's/^appVersion: *"\([^"]*\)"$/\1/p' deploy/helm/perfcache/Chart.yaml)
+image=ghcr.io/andreibadescu/perfcache:$version
+cluster=perfcache-test
+out=.artifacts/kind
+mkdir -p "$out"
+step() { printf '== %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+step "build $image"
+docker build --quiet --build-arg "REVISION=$(git rev-parse HEAD)" --tag "$image" . >/dev/null
+docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image"
+docker save --output "$out/image.tar" "$image"
+step "scan the image archive"
+./check image "$out/image.tar"
+user=$(docker image inspect --format '{{.Config.User}}' "$image")
+[ "$user" = 65532:65532 ] || fail "image user is $user"
+docker run --rm "$image" --help | grep -q '^Usage: perfcache' || fail 'perfcache --help'
+if docker run --rm --entrypoint sh "$image" -c true 2>/dev/null; then fail 'the image has a shell'; fi
+echo "user $user, no shell, --help works"
+
+step "kind cluster"
+cleanup() { kind delete cluster --name "$cluster" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+kind create cluster --name "$cluster" --wait 180s
+kind load docker-image "$image" --name "$cluster"
+
+step "helm install into namespace chart"
+helm install perfcache deploy/helm/perfcache --namespace chart --create-namespace --wait --timeout 180s
+step "kubectl apply into namespace plain"
+kubectl create namespace plain
+kubectl --namespace plain apply -f deploy/kubernetes/perfcache.yaml
+kubectl --namespace plain rollout status deployment/perfcache --timeout 180s
+
+n=0
+cli() {
+    ns=$1
+    shift
+    n=$((n + 1))
+    timeout 120 kubectl --namespace "$ns" run "cli-$n" --image "$image" --image-pull-policy Never \
+        --restart Never --rm --attach --quiet -- "$@"
+}
+for ns in chart plain; do
+    step "use the server in $ns"
+    pod=$(kubectl --namespace "$ns" get pod -l app.kubernetes.io/name=perfcache -o jsonpath='{.items[0].metadata.name}')
+    security=$(kubectl --namespace "$ns" get pod "$pod" -o jsonpath='{.spec.securityContext.runAsUser} {.spec.containers[0].securityContext.readOnlyRootFilesystem} {.spec.containers[0].securityContext.capabilities.drop[0]} {.spec.automountServiceAccountToken}')
+    [ "$security" = '65532 true ALL false' ] || fail "security context in $ns: $security"
+    echo "pod $pod: runAsUser, readOnlyRootFilesystem, drop, token = $security"
+    cli "$ns" ping --server perfcache:7470
+    cli "$ns" set greeting "hello from $ns" --server perfcache:7470
+    got=$(cli "$ns" get greeting --server perfcache:7470)
+    [ "$got" = "hello from $ns" ] || fail "get in $ns returned '$got'"
+    echo "get: $got"
+    cli "$ns" stats --http perfcache:7471 | grep -E '^perfcache_requests_total\{op="(get|set)"\} [1-9]' ||
+        fail "stats in $ns"
+done
+
+step "a client in another namespace"
+kubectl create namespace other
+if cli other ping --server perfcache.chart:7470 --timeout 3s; then
+    fail 'the NetworkPolicy let a client from another namespace in'
+fi
+echo 'client port: refused from namespace other, as intended'
+cli other stats --http perfcache.chart:7471 | grep -q '^perfcache_entries' || fail 'HTTP port from namespace other'
+echo 'HTTP port: reachable from namespace other'
+
+step "delete the pod and watch it drain"
+pod=$(kubectl --namespace chart get pod -l app.kubernetes.io/name=perfcache -o jsonpath='{.items[0].metadata.name}')
+kubectl --namespace chart logs --follow "$pod" > "$out/drain.log" 2>&1 &
+logs=$!
+started=$(date +%s)
+kubectl --namespace chart delete pod "$pod" --wait=true --timeout 60s
+wait "$logs" || true
+echo "deleted after $(( $(date +%s) - started )) s"
+grep '"message":"all connections drained, exiting"' "$out/drain.log" || fail "no drain in the log: $(tail -3 "$out/drain.log")"
+kubectl --namespace chart rollout status deployment/perfcache --timeout 180s
+cli chart ping --server perfcache:7470
+echo 'kind test passed'

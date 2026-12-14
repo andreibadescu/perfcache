@@ -1,0 +1,27 @@
+#!/bin/sh
+# Lint the Helm chart and keep deploy/kubernetes/perfcache.yaml rendered from it.
+#
+#   scripts/dev-vm run scripts/manifests          check, as ./check does
+#   scripts/dev-vm run scripts/manifests --write  regenerate the manifest
+set -eu
+cd "$(dirname "$0")/.."
+[ "${STARTER_WORKSPACE:-}" = 1 ] || { echo 'Run in the development container: scripts/dev-vm run scripts/manifests' >&2; exit 2; }
+case "${1-}" in ''|--write) ;; *) echo 'Usage: scripts/manifests [--write]' >&2; exit 2 ;; esac
+chart=deploy/helm/perfcache
+manifest=deploy/kubernetes/perfcache.yaml
+helm lint --strict --quiet "$chart"
+rendered=$(mktemp)
+trap 'rm -f "$rendered"' EXIT
+{
+    echo "# Rendered from $chart by scripts/manifests --write; edit the chart, not this file."
+    echo '# Apply to the current namespace: kubectl apply -f perfcache.yaml'
+    helm template perfcache "$chart"
+} > "$rendered"
+if [ "${1-}" = --write ]; then
+    cp "$rendered" "$manifest"
+    echo "Wrote $manifest"
+elif ! cmp -s "$rendered" "$manifest"; then
+    echo "$manifest is out of date. Regenerate it: scripts/dev-vm run scripts/manifests --write" >&2
+    diff -u "$manifest" "$rendered" | head -40 >&2 || true
+    exit 1
+fi

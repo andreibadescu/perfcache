@@ -1,0 +1,13 @@
+# Only the sources the image build needs.
+.git
+target
+.artifacts
+.local
+.env*
+*.pem
+*.key
+docs
+openspec
+bench
+deploy
+.agents

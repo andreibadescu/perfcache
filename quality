@@ -28,5 +28,6 @@ project_tests() {
 (strict_build)
 (project_tests)
 sh scripts/docs
+sh scripts/manifests
 # Needs crates.io, so it runs only with dependency checks.
 [ "$1" != security ] || python3 scripts/dep-age

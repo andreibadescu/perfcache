@@ -1,0 +1,29 @@
+# The perfcache image: the release binary on a distroless base, running as a
+# non-root user with no shell. Both base images are multi-arch and pinned by
+# digest, so this builds linux/amd64 and linux/arm64.
+#
+#   docker build --build-arg REVISION=$(git rev-parse HEAD) -t perfcache .
+#   docker run --rm -p 7470:7470 -p 7471:7471 perfcache
+
+# rust:1.100.1-slim-bookworm
+FROM rust@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
+# The image's own toolchain, so rust-toolchain.toml does not fetch lint components.
+ENV RUSTUP_TOOLCHAIN=1.100.1 CARGO_TERM_COLOR=never
+WORKDIR /src
+COPY . .
+RUN cargo build --locked --release -p perfcache-cli \
+    && install -D -m 0755 target/release/perfcache /out/perfcache
+
+# gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="perfcache" \
+      org.opencontainers.image.description="Two-tier cache server: a shared L2 that keeps in-process L1 caches coherent" \
+      org.opencontainers.image.source="https://github.com/andreibadescu/perfcache" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.revision="${REVISION}"
+COPY --from=build /out/perfcache /usr/local/bin/perfcache
+USER 65532:65532
+EXPOSE 7470 7471
+ENTRYPOINT ["/usr/local/bin/perfcache"]
+CMD ["server"]

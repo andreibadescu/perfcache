@@ -81,6 +81,8 @@ to rerun. Every command below runs in a development container through
 | All tests | `scripts/dev-vm run cargo test --locked --workspace` |
 | Focused tests, for example one-load-per-key | `scripts/dev-vm run cargo test --locked -p perfcache --test load` |
 | Policy property tests | `scripts/dev-vm run cargo test --locked -p perfcache-core --test policy_model` |
+| Lint the chart and check the rendered manifest | `scripts/dev-vm run scripts/manifests` |
+| Image, chart and manifest on a kind cluster | `scripts/lab run HEAD scripts/kind-test` |
 | Protocol property tests and fuzz target | `scripts/dev-vm run cargo test --locked -p perfcache-core --test protocol` |
 | Server scenarios | `scripts/dev-vm run cargo test --locked -p perfcache-server` |
 | Command and server process scenarios | `scripts/dev-vm run cargo test --locked -p perfcache-cli` |

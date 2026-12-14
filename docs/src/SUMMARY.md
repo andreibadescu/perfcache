@@ -9,6 +9,7 @@
 - [Two-tier client](client.md)
 - [Observability](observability.md)
 - [Tuning](tuning.md)
+- [Deploy](deploy.md)
 - [Benchmarks](benchmarks.md)
 - [Verify and release](verify.md)
 - [API reference](api.md)

@@ -1,0 +1,14 @@
+apiVersion: v2
+name: perfcache
+description: Two-tier cache server, a shared L2 that keeps in-process L1 caches coherent
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/andreibadescu/perfcache
+sources:
+  - https://github.com/andreibadescu/perfcache
+keywords:
+  - cache
+  - perfcache
+annotations:
+  licenses: MIT OR Apache-2.0

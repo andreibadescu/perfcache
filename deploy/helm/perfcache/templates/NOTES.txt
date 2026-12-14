@@ -1,0 +1,10 @@
+perfcache listens on {{ include "perfcache.fullname" . }}:{{ .Values.service.port }} inside the cluster,
+with health and metrics on port {{ .Values.service.httpPort }}.
+{{- if .Values.networkPolicy.enabled }}
+Only the peers in networkPolicy.clients reach the client port: by default, pods in this namespace.
+{{- end }}
+
+Try it from a pod in the same namespace:
+
+  kubectl run perfcache-cli --rm -it --restart=Never --image={{ include "perfcache.image" . }} -- \
+    ping --server {{ include "perfcache.fullname" . }}:{{ .Values.service.port }}

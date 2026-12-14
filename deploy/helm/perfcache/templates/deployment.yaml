@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "perfcache.fullname" . }}
+  labels:
+    {{- include "perfcache.labels" . | nindent 4 }}
+spec:
+  # One server: v1 has no clustering, and two replicas would be two caches.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "perfcache.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "perfcache.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: perfcache
+          image: {{ include "perfcache.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["server"]
+          env:
+            - name: PERFCACHE_MEMORY_LIMIT
+              value: {{ .Values.server.memoryLimit | quote }}
+            - name: PERFCACHE_MAX_CONNECTIONS
+              value: {{ .Values.server.maxConnections | quote }}
+            - name: PERFCACHE_MAX_FRAME
+              value: {{ .Values.server.maxFrame | quote }}
+            - name: PERFCACHE_MAX_VALUE_SIZE
+              value: {{ .Values.server.maxValueSize | quote }}
+            - name: PERFCACHE_INVALIDATION_QUEUE
+              value: {{ .Values.server.invalidationQueue | quote }}
+            - name: PERFCACHE_SHARDS
+              value: {{ .Values.server.shards | quote }}
+            - name: PERFCACHE_DRAIN_TIMEOUT
+              value: {{ .Values.server.drainTimeout | quote }}
+            - name: PERFCACHE_HANDSHAKE_TIMEOUT
+              value: {{ .Values.server.handshakeTimeout | quote }}
+            - name: PERFCACHE_LOG_FORMAT
+              value: {{ .Values.server.logFormat | quote }}
+            {{- with .Values.server.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: client
+              containerPort: 7470
+              protocol: TCP
+            - name: http
+              containerPort: 7471
+              protocol: TCP
+          # Draining pods report 503 here and leave the Service.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
