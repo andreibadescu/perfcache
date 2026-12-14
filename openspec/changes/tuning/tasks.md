@@ -12,6 +12,10 @@
 
 - [x] 3.1 Run `./check`, verify each scenario and record the evidence
 
+## 4. Repairs
+
+- [ ] R1 Size the worst case with `--max-connections`, measure the allocator's share and recommend `MALLOC_ARENA_MAX=2`, state the invalidation queue's byte cap, and correct the shard, connection, CPU, timeout and wording details
+
 ## Evidence
 
 - PASS | Profiles are decided by measurement | scripts/lab run a0c5ee1 with the server at 16, 64 and 256 shards: `perfcache stats` on an empty server, two 10 s `perfcache bench` runs each (server on CPUs 0-1), and scripts/bench latency and efficiency at 512 MiB with bench/compose.yaml edited per run; reports in .artifacts/lab/a0c5ee1cc416-20261214T174948Z/bench/ | fixed memory 12,288, 49,152 and 196,608 bytes; hit rate 75.50%, 75.54% and 75.57% at 512 MiB; throughput 1,349,274 and 1,506,629, 1,403,888 and 1,353,519, 1,286,325 and 1,529,983 requests/s, 0 failed; the open-loop latency runs at 64 and 256 shards showed start lag of 1,996 and 4,743 µs at p999, so the generator was disturbed and latency is not claimed; docs/src/tuning.md states these numbers and why no profile ships
