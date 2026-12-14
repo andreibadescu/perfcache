@@ -23,9 +23,10 @@ two-tier client after a reset.
 
 ## What changes
 
-- The server refuses a frame from its header, as soon as the opcode arrives and
-  without waiting for or decoding the rest: before the handshake anything but
-  `HELLO`, after it any frame only servers send. The connection is closed, as
+- The server refuses a frame from its header, as soon as its 10 header bytes
+  arrive and without waiting for or decoding the rest: before the handshake
+  anything but `HELLO`, unknown opcodes included, after it any frame only servers
+  send. The connection is closed, as
   today. Decoded frames are dropped before an error is awaited.
 - The writer writes resets and invalidations after the batch's replies, so the
   overflow flag clears with the write that carries the reset.

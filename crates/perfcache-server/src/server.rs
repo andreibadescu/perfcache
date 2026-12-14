@@ -426,16 +426,21 @@ impl Connection<'_> {
             loop {
                 // A frame the connection must not send is refused from its header,
                 // without waiting for the rest or decoding it.
-                if let Some(header) = protocol::peek_header(&buffer[start..])
-                    && let Some(op) = header.opcode
-                {
-                    if !self.handshaken && op != Opcode::Hello {
-                        self.refuse_before_hello(header.request_id, op.name()).await;
-                        return;
-                    }
-                    if self.handshaken && !op.from_client() {
-                        self.refuse_unexpected(header.request_id, op.name()).await;
-                        return;
+                if let Some(header) = protocol::peek_header(&buffer[start..]) {
+                    match header.opcode {
+                        Some(Opcode::Hello) => {}
+                        op if !self.handshaken => {
+                            let what = op.map_or("an unknown frame", Opcode::name);
+                            self.refuse_before_hello(header.request_id, what).await;
+                            return;
+                        }
+                        Some(op) if !op.from_client() => {
+                            self.refuse_unexpected(header.request_id, op.name()).await;
+                            return;
+                        }
+                        // Unknown opcodes after the handshake are refused by decode,
+                        // which names them, before it copies anything.
+                        _ => {}
                     }
                 }
                 // An oversized value is refused from the buffer, without decoding it,
@@ -518,6 +523,8 @@ impl Connection<'_> {
             Frame::Get { key } => {
                 Metrics::inc(&state.metrics.gets);
                 let found = state.store.get(&key);
+                // The key must not stay alive while the reply waits for budget.
+                drop(key);
                 if found.is_some() {
                     Metrics::inc(&state.metrics.hits);
                 }
@@ -807,7 +814,15 @@ async fn write_loop(
                 Err(mpsc::error::TryRecvError::Empty) => break,
             }
         }
-        while let Ok(push) = pushes.try_recv() {
+        // At most the queue's byte cap per batch, so the batch being written stays
+        // within it however fast other connections write.
+        let mut taken = 0;
+        while taken < INVALIDATION_BYTES
+            && let Ok(push) = pushes.try_recv()
+        {
+            if let Push::Invalidate(key, _) = &push {
+                taken += key.len() + INVALIDATION_OVERHEAD;
+            }
             reset_pending |= take_push(push, &subscriber, &mut invalidations);
         }
         pending_bytes = 0;
@@ -816,6 +831,12 @@ async fn write_loop(
         // with the write that carries it: a key the client reads after the reset
         // is invalidated again.
         if reset_pending {
+            // Invalidations resume before the reset is written: those queued from
+            // here follow it, so none can be lost between the client reading the
+            // reset and reading a key again. A client still stalled may get one
+            // more reset.
+            subscriber.overflowed.store(false, Ordering::Release);
+            reset_pending = false;
             let _ = protocol::encode(0, &Frame::Reset, &mut buffer);
         }
         let sent = invalidations.len() as u64;
@@ -831,12 +852,6 @@ async fn write_loop(
             if buffer.capacity() > 2 * FLUSH_BYTES {
                 buffer = Vec::with_capacity(FLUSH_BYTES);
             }
-        }
-        if reset_pending {
-            // Invalidations stay dropped until the reset has been written, so a
-            // client that is still stalled gets one reset, not one per overflow.
-            subscriber.overflowed.store(false, Ordering::Release);
-            reset_pending = false;
         }
     }
     writer.shutdown().await

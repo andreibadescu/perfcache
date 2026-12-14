@@ -13,6 +13,10 @@
 
 - [x] 3.1 Run `./check`, verify each scenario, correct the `harden` evidence for the reverted boundary check, and record the evidence
 
+## 4. Repairs
+
+- [ ] R1 Refuse unknown opcodes before the handshake and state header refusal exactly, drop a read's key before it waits for budget and add the small buffers to the memory formula, clear the overflow flag before writing the reset, and take at most 1 MiB of invalidations per batch
+
 ## Evidence
 
 - PASS | Server-only and early frames are refused from their header | server_only_and_early_frames_are_refused_from_their_header (perfcache-cli tests/server.rs) at 9b716e4: a handshaken client sends only the 10-byte header of an 8 MiB REPLY, another sends only the header of an 8 MiB SET before HELLO | BAD_REQUEST and HANDSHAKE_REQUIRED respectively within 1 s, both connections closed, and a third client's PING answered; before the fix, and with the header check disabled in a disposable copy, the test fails waiting for an answer, because the server waited for the rest of the frame

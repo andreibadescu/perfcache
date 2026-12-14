@@ -526,9 +526,9 @@ fn the_file_descriptor_limit_does_not_spin_the_server() {
 
 #[test]
 fn stalled_connections_stay_within_the_documented_bound() {
-    // At the default limits: max-frame 8 MiB, a reply budget of 1 MiB + 64 KiB,
-    // one value of 1 MiB and 2 MiB of invalidations, plus a 16 KiB read chunk.
-    const BOUND: u64 = 8 * MIB + 16 * 1024 + MIB + 64 * 1024 + MIB + 2 * MIB;
+    // At the default limits: max-frame 8 MiB, one value of 1 MiB, a reply budget
+    // of 1 MiB + 64 KiB, 2 MiB of invalidations and 256 KiB of small buffers.
+    const BOUND: u64 = 8 * MIB + MIB + MIB + 64 * 1024 + 2 * MIB + 256 * 1024;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let process = Process::start(&[]);
     runtime.block_on(async {
@@ -605,6 +605,23 @@ fn server_only_and_early_frames_are_refused_from_their_header() {
             "{error:?}"
         );
         assert!(early.recv().await.is_none(), "the connection is closed");
+        // An unknown opcode before HELLO is refused the same way.
+        let mut unknown = Raw::connect(process.addr).await;
+        unknown.send_bytes(&header_of_8_mib_frame(0x7e)).await;
+        let error = answer_within_a_second(&mut unknown)
+            .await
+            .expect("an error frame");
+        assert!(
+            matches!(
+                error.frame,
+                Frame::Error {
+                    code: ErrorCode::HANDSHAKE_REQUIRED,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(unknown.recv().await.is_none(), "the connection is closed");
         let mut other = Raw::ready(process.addr, false).await;
         assert_eq!(reply(other.call(2, &Frame::Ping).await).status, Status::Ok);
     });
