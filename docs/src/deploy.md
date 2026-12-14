@@ -5,10 +5,11 @@ replica; two replicas would be two separate caches. Any restart, such as an
 upgrade, a values change or a node drain, empties the cache for the moment the
 pod is replaced, and clients clear their L1 when they reconnect.
 
-The chart and manifest refer to `ghcr.io/andreibadescu/perfcache`. Until
-releases publish it there, build the image yourself, push it to your registry
-and set `image.repository` and `image.tag` (or `image.digest`), or edit the image
-in the manifest; on kind, `kind load docker-image` it.
+The chart and manifest refer to `ghcr.io/andreibadescu/perfcache`, where
+[releases](#verify-a-release) publish it. Before the first release, or to run
+your own build, build the image, push it to your registry and set
+`image.repository` and `image.tag` (or `image.digest`), or edit the image in the
+manifest; on kind, `kind load docker-image` it.
 
 ## Container image
 
@@ -29,10 +30,12 @@ CLI: `docker run --rm perfcache ping --server HOST:7470`. Ports: 7470 for client
 
 ## Helm
 
-The chart is in `deploy/helm/perfcache`:
+The chart is in `deploy/helm/perfcache`, and each release publishes it to GHCR:
 
 ```sh
 helm install perfcache deploy/helm/perfcache --namespace cache --create-namespace
+helm install perfcache oci://ghcr.io/andreibadescu/charts/perfcache --version 0.1.0 \
+  --namespace cache --create-namespace
 ```
 
 It creates a Deployment with one replica and the `Recreate` strategy, a Service
@@ -122,3 +125,29 @@ that deleting the server pod drains it and brings up a replacement.
 
 Clients connect to the Service: `perfcache.cache.svc:7470` from another namespace
 the NetworkPolicy admits, or `perfcache:7470` from the same one.
+
+## Verify a release
+
+Each release is built by `.github/workflows/release.yml` from a signed tag. The
+image (linux/amd64 and linux/arm64) and the chart are signed with cosign through
+the workflow's GitHub identity, and the image carries build provenance and an
+SBOM:
+
+```sh
+identity='^https://github.com/andreibadescu/perfcache/\.github/workflows/release\.yml@refs/tags/v'
+issuer=https://token.actions.githubusercontent.com
+cosign verify ghcr.io/andreibadescu/perfcache:0.1.0 \
+  --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
+cosign verify ghcr.io/andreibadescu/charts/perfcache:0.1.0 \
+  --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
+docker buildx imagetools inspect ghcr.io/andreibadescu/perfcache:0.1.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/andreibadescu/perfcache:0.1.0 --format '{{ json .SBOM }}'
+```
+
+The release notes name the image's digest; pin it with `image.digest`. The
+binaries on the GitHub release come from the image's build stage, need glibc
+2.36 or later, and each has a SHA-256 file:
+
+```sh
+sha256sum -c perfcache-0.1.0-x86_64-linux-gnu.tar.gz.sha256
+```

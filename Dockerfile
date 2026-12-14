@@ -14,7 +14,12 @@ COPY . .
 RUN cargo build --locked --release -p perfcache-cli \
     && install -D -m 0755 target/release/perfcache /out/perfcache
 
-# gcr.io/distroless/cc-debian13:nonroot. The binary, built against Debian 12's
+# The binary alone, for release archives:
+#   docker buildx build --target binary --output type=local,dest=dist .
+FROM scratch AS binary
+COPY --from=build /out/perfcache /perfcache
+
+# The runtime image, the default target. gcr.io/distroless/cc-debian13:nonroot. The binary, built against Debian 12's
 # older glibc, runs on Debian 13's.
 FROM gcr.io/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 ARG REVISION=unknown

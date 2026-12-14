@@ -1,0 +1,215 @@
+# Publishes a release when a vX.Y.Z tag is pushed: a signed multi-arch image and a
+# signed chart on GHCR, and Linux binaries on the GitHub release. See
+# docs/src/verify.md for cutting a release and docs/src/deploy.md for verifying one.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/andreibadescu/perfcache
+  CHARTS: oci://ghcr.io/andreibadescu/charts
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag matches the versions
+        run: scripts/release-version "$GITHUB_REF_NAME"
+      - name: Tests
+        run: cargo test --locked --workspace
+
+  image:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-args: REVISION=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/${{ matrix.arch }}
+          retention-days: 1
+
+  publish-image:
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.6
+      - name: Join the platforms, tag and sign
+        id: index
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          minor=${version%.*}
+          sources=
+          for file in digests/*; do sources="$sources $IMAGE@$(cat "$file")"; done
+          # shellcheck disable=SC2086
+          docker buildx imagetools create --tag "$IMAGE:$version" --tag "$IMAGE:$minor" $sources
+          digest=$(docker buildx imagetools inspect "$IMAGE:$version" --format '{{json .Manifest}}' | jq -r .digest)
+          cosign sign --yes "$IMAGE@$digest"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Image %s@%s, tags %s and %s\n' "$IMAGE" "$digest" "$version" "$minor" >> "$GITHUB_STEP_SUMMARY"
+
+  chart:
+    needs: publish-image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.6
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Package, push and sign the chart
+        id: push
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          helm package deploy/helm/perfcache --destination dist
+          helm push "dist/perfcache-$version.tgz" "$CHARTS" 2>&1 | tee push.log
+          digest=$(sed -n 's/^Digest: *//p' push.log)
+          [ -n "$digest" ] || { echo 'helm push printed no digest' >&2; exit 1; }
+          cosign sign --yes "${CHARTS#oci://}/perfcache@$digest"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Chart %s/perfcache:%s@%s\n' "$CHARTS" "$version" "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+  binaries:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build in the image's build stage and pack
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          docker buildx build --target binary --output type=local,dest=out .
+          name="perfcache-$version-$ARCH-linux-gnu"
+          mkdir -p "$name" dist
+          cp out/perfcache LICENSE-MIT LICENSE-APACHE "$name/"
+          tar -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.arch }}
+          path: dist/
+          retention-days: 1
+
+  release:
+    needs: [binaries, publish-image, chart]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE_DIGEST: ${{ needs.publish-image.outputs.digest }}
+          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          cat > notes.md <<NOTES
+          Image: \`$IMAGE:$version\` (\`$IMAGE@$IMAGE_DIGEST\`), linux/amd64 and linux/arm64.
+          Chart: \`helm install perfcache $CHARTS/perfcache --version $version\` (digest \`$CHART_DIGEST\`).
+          Binaries: Linux, glibc 2.36 or later, with SHA-256 files.
+
+          Verify the image and chart signatures with cosign, as described in docs/src/deploy.md.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "perfcache $version" --notes-file notes.md dist/*

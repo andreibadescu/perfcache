@@ -29,5 +29,11 @@ project_tests() {
 (project_tests)
 sh scripts/docs
 sh scripts/manifests
+# The release tag check: the versions agree with each other, and other tags are refused.
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+sh scripts/release-version "v$version"
+for tag in "v$version.1" v0.0.0 "$version" "v$version-rc1"; do
+    if sh scripts/release-version "$tag" 2>/dev/null; then fail "scripts/release-version accepted $tag"; fi
+done
 # Needs crates.io, so it runs only with dependency checks.
 [ "$1" != security ] || python3 scripts/dep-age
