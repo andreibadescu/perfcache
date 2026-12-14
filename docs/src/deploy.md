@@ -136,7 +136,8 @@ the NetworkPolicy admits, or `perfcache:7470` from the same one.
 Each release is built by `.github/workflows/release.yml` from a version tag. The
 image (linux/amd64 and linux/arm64), the chart and the binaries are signed with
 cosign through the workflow's GitHub identity, and the image carries build
-provenance and an SBOM:
+provenance and an SBOM of its Debian packages (the Rust crates are pinned by
+`Cargo.lock` in the tagged source):
 
 ```sh
 identity='^https://github.com/andreibadescu/perfcache/\.github/workflows/release\.yml@refs/tags/v'

@@ -22,9 +22,12 @@
   move a released version; "Re-run failed jobs" on a run that failed before the
   release still works. `scripts/release-version` also compares `Cargo.lock`.
 - **Builder and SBOM.** `setup-buildx-action` runs BuildKit v0.35.1 and the SBOM
-  uses buildkit-syft-scanner 1.13.0, both by digest. The build stage sets
-  `BUILDKIT_SBOM_SCAN_STAGE`, so the SBOM lists the crates from `Cargo.lock`
-  rather than only the distroless packages.
+  uses buildkit-syft-scanner 1.13.0, both by digest. The SBOM lists the runtime
+  image's Debian packages, not the Rust crates: syft finds crates in an image
+  only in binaries built with cargo-auditable, and scanning the build stage
+  added the Rust image's packages without the crates. The crates are pinned by
+  `Cargo.lock` in the tagged source and checked by `./check security` before a
+  release; embedding them with cargo-auditable is a possible follow-up.
 - **Release.** `gh release create --verify-tag` with the four files and notes that
   name the image digest and how to verify it.
 - **Hardening.** `permissions: {}` at the top; per job only `contents: read`,
