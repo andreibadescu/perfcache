@@ -315,3 +315,18 @@ fn every_metric_is_documented() {
         );
     }
 }
+
+#[test]
+fn every_server_setting_is_on_the_tuning_page() {
+    let page = include_str!("../../../docs/src/tuning.md");
+    let output = perfcache(&["server", "--help"], &[], b"");
+    let (help, _) = text(&output);
+    let flags: Vec<&str> = help
+        .split_whitespace()
+        .filter(|word| word.starts_with("--") && word.len() > 2)
+        .collect();
+    assert!(flags.len() >= 11, "{flags:?}");
+    for flag in flags {
+        assert!(page.contains(&format!("`{flag}`")), "{flag} is not on the Tuning page");
+    }
+}
