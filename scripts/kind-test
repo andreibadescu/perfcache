@@ -97,5 +97,11 @@ while new=$(kubectl --namespace chart get pod -l app.kubernetes.io/name=perfcach
 done
 kubectl --namespace chart wait --for=condition=Ready "pod/$new" --timeout 180s
 echo "replacement $new is ready"
-cli chart ping --server perfcache:7470 --timeout 10s
+# kind's network policy controller can take several seconds to admit traffic
+# between two new pods; a client reconnects, and so does this check.
+for attempt in 1 2 3 4 5 6; do
+    if cli chart ping --server perfcache:7470 --timeout 10s; then break; fi
+    [ "$attempt" -lt 6 ] || fail 'the replacement does not answer'
+    echo "attempt $attempt failed, retrying"
+done
 echo 'kind test passed'
