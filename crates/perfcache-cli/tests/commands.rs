@@ -284,3 +284,24 @@ fn invalid_usage_exits_2() {
         "misuse sends nothing to the server"
     );
 }
+
+#[test]
+fn every_metric_is_documented() {
+    let page = include_str!("../../../docs/src/observability.md");
+    let running = Running::start(config());
+    let (_, body) = running
+        .runtime
+        .block_on(common::http_get(running.server.http_addr(), "/metrics"));
+    let names: std::collections::BTreeSet<&str> = body
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .map(|line| line.split(['{', ' ']).next().unwrap())
+        .collect();
+    assert!(names.len() > 10, "{names:?}");
+    for name in names {
+        assert!(
+            page.contains(&format!("`{name}`")),
+            "{name} is not on the Observability page"
+        );
+    }
+}

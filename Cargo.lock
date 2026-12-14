@@ -282,6 +282,7 @@ dependencies = [
  "hdrhistogram",
  "perfcache-core",
  "perfcache-server",
+ "serde_json",
  "tokio",
 ]
 

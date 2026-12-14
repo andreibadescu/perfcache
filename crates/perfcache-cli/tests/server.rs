@@ -748,3 +748,63 @@ fn a_key_read_after_a_reset_is_invalidated() {
         }
     }
 }
+
+#[test]
+fn json_log_lines_parse() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut process = Process::start(&["--log-format", "json"]);
+    runtime.block_on(async {
+        let mut bad = Raw::ready(process.addr, false).await;
+        bad.send_bytes(&[6, 0, 0, 0, 0x7E, 0, 1, 0, 0, 0]).await;
+        while bad.recv().await.is_some() {}
+    });
+    process.signal("TERM");
+    assert!(process.child.wait().unwrap().success());
+    let mut lines = vec![process.first_line.clone()];
+    lines.extend(process.drain_log());
+    let mut messages = Vec::new();
+    for line in &lines {
+        let record: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
+        let time = record["time"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no time: {line}"));
+        let bytes = time.as_bytes();
+        assert!(
+            time.len() == 24
+                && time.ends_with('Z')
+                && bytes[4] == b'-'
+                && bytes[10] == b'T'
+                && bytes[19] == b'.',
+            "not an RFC 3339 UTC time: {time}"
+        );
+        assert!(
+            ["info", "warn", "debug"].contains(&record["level"].as_str().unwrap_or("")),
+            "{line}"
+        );
+        messages.push(record["message"].as_str().unwrap().to_owned());
+    }
+    for expected in [
+        "listening on",
+        "closing after bad frame",
+        "draining",
+        "all connections drained",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(expected)),
+            "no {expected:?} in {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_log_format_exits_2() {
+    let output = Command::new(BIN)
+        .args(["server", "--log-format", "yaml"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("invalid setting log-format"), "{stderr}");
+    assert!(stderr.contains("text or json"), "{stderr}");
+}

@@ -7,6 +7,7 @@
 - [L2 server](server.md)
 - [Command line](cli.md)
 - [Two-tier client](client.md)
+- [Observability](observability.md)
 - [Benchmarks](benchmarks.md)
 - [Verify and release](verify.md)
 - [API reference](api.md)

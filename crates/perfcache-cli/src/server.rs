@@ -10,7 +10,10 @@ use tokio::signal::unix::{SignalKind, signal};
 /// listen and 2 for an invalid setting.
 pub(crate) fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let config = match Config::from_sources(args, |name| std::env::var(name).ok()) {
-        Ok(Some(config)) => config,
+        Ok(Some(config)) => {
+            perfcache_server::log::set_format(config.log_format);
+            config
+        }
         Ok(None) => {
             print!("{}", Config::usage());
             return ExitCode::SUCCESS;

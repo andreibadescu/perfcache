@@ -8,6 +8,7 @@ use std::time::Duration;
 use perfcache_core::protocol::{DEFAULT_MAX_FRAME, HEADER_LEN, MAX_KEY_LEN};
 use perfcache_core::slot::SLOTS;
 
+use crate::log::LogFormat;
 use crate::store::entry_overhead;
 
 /// Validated server settings.
@@ -33,6 +34,8 @@ pub struct Config {
     pub max_connections: usize,
     /// How long a new connection may take to send `HELLO`.
     pub handshake_timeout: Duration,
+    /// How log lines are written.
+    pub log_format: LogFormat,
 }
 
 impl Default for Config {
@@ -48,6 +51,7 @@ impl Default for Config {
             shards: 64,
             max_connections: 1024,
             handshake_timeout: Duration::from_secs(10),
+            log_format: LogFormat::Text,
         }
     }
 }
@@ -125,6 +129,11 @@ const SETTINGS: &[Setting] = &[
         flag: "handshake-timeout",
         env: "PERFCACHE_HANDSHAKE_TIMEOUT",
         help: "time a new connection has to send HELLO [10s]",
+    },
+    Setting {
+        flag: "log-format",
+        env: "PERFCACHE_LOG_FORMAT",
+        help: "log lines as text or json [text]",
     },
 ];
 
@@ -215,6 +224,13 @@ impl Config {
                 self.max_connections = value
                     .parse()
                     .map_err(|_| invalid(format!("{value:?} is not a count")))?;
+            }
+            "log-format" => {
+                self.log_format = match value {
+                    "text" => LogFormat::Text,
+                    "json" => LogFormat::Json,
+                    _ => return Err(invalid(format!("{value:?} is not text or json"))),
+                };
             }
             "handshake-timeout" => {
                 self.handshake_timeout = parse_duration(value).map_err(invalid)?;

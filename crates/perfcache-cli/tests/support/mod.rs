@@ -88,6 +88,7 @@ impl Running {
 /// A server process whose standard error lines arrive on a channel.
 pub(crate) struct Process {
     pub child: Child,
+    pub first_line: String,
     pub addr: SocketAddr,
     pub http_addr: SocketAddr,
     pub log: mpsc::Receiver<String>,
@@ -129,6 +130,7 @@ impl Process {
         });
         let mut process = Self {
             child,
+            first_line: String::new(),
             addr: ([0, 0, 0, 0], 0).into(),
             http_addr: ([0, 0, 0, 0], 0).into(),
             log,
@@ -140,13 +142,14 @@ impl Process {
             .expect("startup log line");
         let addresses: Vec<SocketAddr> = first
             .split_whitespace()
-            .filter_map(|word| word.trim_end_matches(',').parse().ok())
+            .filter_map(|word| word.trim_end_matches([',', '"', '}']).parse().ok())
             .collect();
         let [addr, http_addr] = addresses[..] else {
             panic!("no addresses in {first:?}")
         };
         process.addr = addr;
         process.http_addr = http_addr;
+        process.first_line = first;
         process
     }
 

@@ -19,6 +19,7 @@ invalid value exits with status 2 naming the setting:
 | `--shards` | `PERFCACHE_SHARDS` | `64` |
 | `--max-connections` | `PERFCACHE_MAX_CONNECTIONS` | `1024` |
 | `--handshake-timeout` | `PERFCACHE_HANDSHAKE_TIMEOUT` | `10s` |
+| `--log-format` | `PERFCACHE_LOG_FORMAT` | `text` (or `json`, see [Observability](observability.md)) |
 
 The HTTP port serves `/healthz`, `/readyz` (503 while draining) and `/metrics` in
 the Prometheus text format: connections and refused connections, requests by
