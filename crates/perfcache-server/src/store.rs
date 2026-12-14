@@ -140,6 +140,12 @@ impl Store {
     /// power of two of at most 16,384.
     #[must_use]
     pub fn new(limit: u64, shards: usize) -> Self {
+        // A new random seed per store, so clients cannot choose colliding keys.
+        Self::with_seed(limit, shards, RandomState::new().hash_one(Instant::now()))
+    }
+
+    /// A store whose key hashes use `seed`; tests use a fixed one to be repeatable.
+    fn with_seed(limit: u64, shards: usize, seed: u64) -> Self {
         let count = shards as u64;
         let shards = (0..count)
             .map(|i| Mutex::new(Shard::new(limit / count + u64::from(i < limit % count))))
@@ -152,8 +158,7 @@ impl Store {
             rejections: AtomicU64::new(0),
             origin: Instant::now(),
             limit,
-            // A new random seed per store, so clients cannot choose colliding keys.
-            seed: RandomState::new().hash_one(Instant::now()),
+            seed,
         }
     }
 
@@ -483,7 +488,9 @@ mod tests {
 
     #[test]
     fn keys_read_before_they_are_written_win_admission() {
-        let store = Store::new(16 * 1024, 1);
+        // Admission compares estimates from a small sketch, which a random seed can
+        // make collide; a fixed seed keeps the test repeatable.
+        let store = Store::with_seed(16 * 1024, 1, 0);
         let value = vec![0u8; 500];
         for i in 0..100u32 {
             store.set(&i.to_le_bytes(), &value, 0);
