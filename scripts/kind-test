@@ -70,7 +70,9 @@ done
 
 step "a client in another namespace"
 kubectl create namespace other
-if cli other ping --server perfcache.chart:7470 --timeout 3s; then
+# The same 10 s the admitted clients get, so a slow policy controller cannot make
+# a wrongly admitted client look refused.
+if cli other ping --server perfcache.chart:7470 --timeout 10s; then
     fail 'the NetworkPolicy let a client from another namespace in'
 fi
 echo 'client port: refused from namespace other, as intended'
@@ -89,8 +91,12 @@ grep '"message":"all connections drained, exiting"' "$out/drain.log" || fail "no
 # A pod deleted outside a rollout leaves the Deployment's status unchanged, so wait
 # for the replacement itself.
 waited=0
-while new=$(kubectl --namespace chart get pod -l app.kubernetes.io/name=perfcache -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) &&
-    { [ -z "$new" ] || [ "$new" = "$pod" ]; }; do
+new=
+while [ -z "$new" ]; do
+    for name in $(kubectl --namespace chart get pod -l app.kubernetes.io/name=perfcache -o jsonpath='{.items[*].metadata.name}'); do
+        [ "$name" = "$pod" ] || new=$name
+    done
+    [ -n "$new" ] && break
     [ "$waited" -lt 120 ] || fail 'no replacement pod'
     waited=$((waited + 1))
     sleep 1

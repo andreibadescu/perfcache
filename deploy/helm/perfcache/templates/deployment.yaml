@@ -1,3 +1,10 @@
+{{- $drain := .Values.server.drainTimeout | toString }}
+{{- $seconds := 0 }}
+{{- if regexMatch "^[0-9]+s$" $drain }}{{ $seconds = trimSuffix "s" $drain | atoi }}{{ end }}
+{{- if regexMatch "^[0-9]+m$" $drain }}{{ $seconds = mul (trimSuffix "m" $drain | atoi) 60 }}{{ end }}
+{{- if ge (int $seconds) (int .Values.terminationGracePeriodSeconds) }}
+{{- fail (printf "server.drainTimeout (%s) must be below terminationGracePeriodSeconds (%v), or Kubernetes kills the server mid-drain" $drain .Values.terminationGracePeriodSeconds) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,6 +32,7 @@ spec:
       {{- end }}
     spec:
       automountServiceAccountToken: false
+      enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         runAsNonRoot: true
@@ -72,7 +80,8 @@ spec:
               path: /readyz
               port: http
             periodSeconds: 2
-            failureThreshold: 1
+            timeoutSeconds: 2
+            failureThreshold: 2
           livenessProbe:
             httpGet:
               path: /healthz

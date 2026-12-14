@@ -24,16 +24,18 @@ server:
   # Extra environment variables for the container.
   extraEnv: []
 
-# For the defaults above: twice the 256 MiB of entries for the allocator plus
-# 128 idle connections (request), and 2 × 256 MiB + 128 × 6.3125 MiB, the worst
-# case at 2 MiB frames and 1 MiB values (limit). Resize with the server values.
+# For the server values above, by the tuning guide: the request is twice the
+# 256 MiB of entries plus 128 idle connections at 32 KiB (516 MiB); the limit is
+# the worst case, 2 × 256 MiB + 128 × 6.3125 MiB at 2 MiB frames and 1 MiB values
+# (1320 MiB). Change these whenever you change memoryLimit, maxConnections,
+# maxFrame or maxValueSize. Two whole CPUs give the server two worker threads.
 resources:
   requests:
-    cpu: "1"
-    memory: 576Mi
+    cpu: "2"
+    memory: 516Mi
   limits:
     cpu: "2"
-    memory: 1408Mi
+    memory: 1320Mi
 
 terminationGracePeriodSeconds: 30
 
@@ -46,7 +48,8 @@ service:
 networkPolicy:
   enabled: true
   # NetworkPolicy peers allowed on the client port. The default admits every pod
-  # in the release's namespace.
+  # in the release's namespace. It must not be empty: an empty list would admit
+  # every source, so the chart refuses it.
   clients:
     - podSelector: {}
   # Peers allowed on the health and metrics port. Empty admits every source,

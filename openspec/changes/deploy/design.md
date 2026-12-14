@@ -19,8 +19,10 @@
   `/readyz`, so a draining pod leaves the Service; liveness is `/healthz`.
   `terminationGracePeriodSeconds` exceeds the drain timeout. Resources follow the
   tuning guide for the default values (256 MiB of entries, 128 connections,
-  2 MiB frames): the request covers twice the entries plus idle connections, the
-  limit the worst case. `log-format` is `json`. Templates set no namespace, so the
+  2 MiB frames): the request is twice the entries plus 32 KiB per idle connection
+  (516 MiB), the limit the worst case (1320 MiB), and two whole CPUs. The chart
+  fails on an empty client list and on a drain timeout not below the grace
+  period. `log-format` is `json`. Templates set no namespace, so the
   rendered manifest applies to the current namespace.
 - **NetworkPolicy.** On by default, because the server has no authentication:
   the client port admits pods of the same namespace (configurable selectors), the

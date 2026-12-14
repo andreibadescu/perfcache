@@ -10,6 +10,8 @@ case "${1-}" in ''|--write) ;; *) echo 'Usage: scripts/manifests [--write]' >&2;
 chart=deploy/helm/perfcache
 manifest=deploy/kubernetes/perfcache.yaml
 helm lint --strict --quiet "$chart"
+# The monitoring templates are off by default; lint them as well.
+helm lint --strict --quiet "$chart" --set serviceMonitor.enabled=true --set prometheusRule.enabled=true
 rendered=$(mktemp)
 trap 'rm -f "$rendered"' EXIT
 {

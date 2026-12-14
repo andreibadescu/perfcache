@@ -1,7 +1,14 @@
 # Deploy
 
 perfcache runs as one server per cache. v1 has no clustering, so run a single
-replica; two replicas would be two separate caches.
+replica; two replicas would be two separate caches. Any restart, such as an
+upgrade, a values change or a node drain, empties the cache for the moment the
+pod is replaced, and clients clear their L1 when they reconnect.
+
+The chart and manifest refer to `ghcr.io/andreibadescu/perfcache`. Until
+releases publish it there, build the image yourself, push it to your registry
+and set `image.repository` and `image.tag` (or `image.digest`), or edit the image
+in the manifest; on kind, `kind load docker-image` it.
 
 ## Container image
 
@@ -47,20 +54,34 @@ Service at once, and the grace period (30 s) exceeds the drain timeout (20 s).
 | `server.handshakeTimeout` | `10s` | `--handshake-timeout` |
 | `server.logFormat` | `json` | `--log-format` |
 | `server.extraEnv` | none | More environment variables |
-| `resources` | requests 1 CPU and 576 MiB, limits 2 CPUs and 1408 MiB | Sized for the default server values, see below |
+| `resources` | requests and limits 2 CPUs; memory request 516 MiB, limit 1320 MiB | Sized for the default server values, see below |
 | `terminationGracePeriodSeconds` | `30` | Time Kubernetes waits after SIGTERM |
 | `service.type`, `service.port`, `service.httpPort` | `ClusterIP`, `7470`, `7471` | The Service |
 | `networkPolicy.enabled` | `true` | Create the NetworkPolicy |
-| `networkPolicy.clients` | every pod in the namespace | NetworkPolicy peers allowed on the client port |
+| `networkPolicy.clients` | every pod in the namespace | NetworkPolicy peers allowed on the client port; the chart refuses an empty list, which would admit every source |
 | `networkPolicy.http` | every source | Peers allowed on the health and metrics port |
 | `serviceMonitor.enabled`, `.interval`, `.labels` | off, `30s`, none | A Prometheus Operator ServiceMonitor |
 | `prometheusRule.enabled`, `.labels` | off, none | The alerts from [Observability](observability.md) as a PrometheusRule |
 | `podLabels`, `podAnnotations`, `nodeSelector`, `tolerations`, `affinity` | none | Pod placement and metadata |
 
 The resources follow [Tuning](tuning.md#sizing-a-deployment): the memory request
-is twice the 256 MiB of entries plus idle connections, and the limit the worst
-case, `2 × 256 MiB + 128 × 6.3125 MiB` at 2 MiB frames and 1 MiB values. Change
-them with the server values. The NetworkPolicy matters because the server has no
+is twice the 256 MiB of entries plus 128 idle connections at 32 KiB, 516 MiB, and
+the limit the worst case, `2 × 256 MiB + 128 × 6.3125 MiB` = 1320 MiB at 2 MiB
+frames and 1 MiB values. Two whole CPUs give the server two worker threads.
+Change the resources whenever you change the server values. For 1 GiB of entries:
+
+```yaml
+server:
+  memoryLimit: 1Gi
+resources:
+  requests:
+    memory: 2052Mi  # 2 × 1024 MiB + 128 × 32 KiB
+  limits:
+    memory: 2856Mi  # 2 × 1024 MiB + 128 × 6.3125 MiB
+```
+
+The chart refuses a `server.drainTimeout` that is not below
+`terminationGracePeriodSeconds`. The NetworkPolicy matters because the server has no
 authentication ([trust model](server.md#trust-model)): list your application's
 pods or namespaces in `networkPolicy.clients`, for example
 
@@ -84,8 +105,9 @@ kubectl create namespace cache
 kubectl --namespace cache apply -f deploy/kubernetes/perfcache.yaml
 ```
 
-Edit a copy to change settings, or render your own with
-`helm template perfcache deploy/helm/perfcache --set server.memoryLimit=1Gi`.
+Edit a copy to change settings, or render your own with `helm template
+perfcache deploy/helm/perfcache -f my-values.yaml`, with values such as the
+example above.
 `./check` fails if the committed file no longer matches the chart; regenerate it
 with `scripts/dev-vm run scripts/manifests --write`.
 

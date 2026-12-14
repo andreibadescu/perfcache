@@ -16,6 +16,10 @@
 
 - [x] 4.1 Write the Deploy page, run `./check`, verify each scenario and record the evidence
 
+## 5. Repairs
+
+- [ ] R1 Match the resources to the tuning formulas and show how to resize them, say the image is not published yet, refuse an empty client list and a drain timeout at or past the grace period, harden the readiness probe and `.dockerignore`, lint the monitoring templates, and make the kind test's negative check as patient as its positive ones
+
 ## Evidence
 
 - PASS | Image builds, runs and passes the scan | scripts/lab run b9412ef scripts/kind-test | the image (56.3 MB, from rust:1.100.1-slim-bookworm and gcr.io/distroless/cc-debian13:nonroot, both by digest in the Dockerfile) passed `./check image`: no secrets and no HIGH or CRITICAL vulnerabilities, archive SHA-256 0b0a0c78…deab0 and a CycloneDX SBOM written; its user is 65532:65532, `docker run --entrypoint sh` fails because there is no shell, and `perfcache --help` prints the usage. The first run at 533e49c on cc-debian12 failed the scan on two HIGH findings (libc6 CVE-2026-136270, libssl3 CVE-2026-84782), fixed upstream and absent from cc-debian13

@@ -18,8 +18,8 @@ Operators running perfcache on Kubernetes or any container runtime.
 - A Helm chart in `deploy/helm/perfcache`: a Deployment with health probes and a
   graceful drain, a Service, a NetworkPolicy that admits clients from the same
   namespace by default, optional ServiceMonitor and PrometheusRule, restricted
-  security settings, and values for every server setting with defaults from the
-  tuning guide.
+  security settings, and values for every server setting but the listen
+  addresses, whose ports are fixed, with defaults from the tuning guide.
 - `deploy/kubernetes/perfcache.yaml`, rendered from the chart, for
   `kubectl apply`. `./check` lints the chart and fails if the manifest is out of
   date.

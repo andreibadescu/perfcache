@@ -1,4 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
+{{- if not .Values.networkPolicy.clients }}
+{{- fail "networkPolicy.clients is empty, which would admit every source to a server without authentication: list the client peers, or set networkPolicy.enabled=false" }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
