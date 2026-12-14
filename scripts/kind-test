@@ -34,6 +34,8 @@ cleanup() { kind delete cluster --name "$cluster" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 kind create cluster --name "$cluster" --wait 180s
+# --wait covers the control plane; clients also need cluster DNS.
+kubectl --namespace kube-system rollout status deployment/coredns --timeout 180s
 kind load docker-image "$image" --name "$cluster"
 
 step "helm install into namespace chart"
