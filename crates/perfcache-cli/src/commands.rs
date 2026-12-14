@@ -1,7 +1,8 @@
 //! The client subcommands: one request on one connection, or the metrics over HTTP.
 
 use std::io::{self, Read as _, Write as _};
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use perfcache_core::protocol::{Frame, Status};
 
@@ -16,6 +17,16 @@ const TTL: Flag = Flag {
     env: "",
     help: "time to live, e.g. 500ms, 10s or 2m [none]",
 };
+
+const WAIT: Flag = Flag {
+    name: "wait",
+    value: "DURATION",
+    env: "",
+    help: "retry until the server replies or this much time has passed [no retry]",
+};
+
+/// The pause between ping attempts while waiting.
+const RETRY: Duration = Duration::from_millis(100);
 
 /// Every client subcommand. `server` is dispatched separately.
 pub(crate) const COMMANDS: &[Command] = &[
@@ -44,7 +55,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         name: "ping",
         args: &[],
         about: "Check the connection and print the round trip",
-        flags: &[&SERVER, &TIMEOUT],
+        flags: &[&SERVER, &TIMEOUT, &WAIT],
         run: ping,
     },
     Command {
@@ -107,12 +118,30 @@ fn del(args: &Args) -> Result<(), Failure> {
 }
 
 fn ping(args: &Args) -> Result<(), Failure> {
-    let server = args.server()?;
-    let mut conn = Connection::open(&server, args.timeout()?)?;
+    let (server, timeout) = (args.server()?, args.timeout()?);
+    let deadline = args.duration(WAIT.name)?.map(|wait| Instant::now() + wait);
+    let millis = loop {
+        match ping_once(&server, timeout) {
+            Ok(millis) => break millis,
+            // Until the deadline, then one last attempt at it.
+            Err(Failure::Failed(reason)) => match deadline {
+                Some(d) if Instant::now() < d => {
+                    thread::sleep(RETRY.min(d.saturating_duration_since(Instant::now())));
+                }
+                _ => return Err(Failure::Failed(reason)),
+            },
+            Err(failure) => return Err(failure),
+        }
+    };
+    writeln!(io::stdout(), "reply from {server} in {millis:.3} ms").map_err(|e| output(&e))
+}
+
+/// One connection and one ping; the round trip in milliseconds.
+fn ping_once(server: &str, timeout: Duration) -> Result<f64, Failure> {
+    let mut conn = Connection::open(server, timeout)?;
     let sent = Instant::now();
     conn.call(&Frame::Ping)?;
-    let millis = sent.elapsed().as_secs_f64() * 1000.0;
-    writeln!(io::stdout(), "reply from {server} in {millis:.3} ms").map_err(|e| output(&e))
+    Ok(sent.elapsed().as_secs_f64() * 1000.0)
 }
 
 fn stats(args: &Args) -> Result<(), Failure> {

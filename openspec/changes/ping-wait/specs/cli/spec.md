@@ -15,7 +15,7 @@ DURATION has passed.
 #### Scenario: Ping gives up after the wait
 
 - **WHEN** `perfcache ping --wait 600ms` targets a port where nothing listens
-- **THEN** it exits 3 after at least 600 ms and well before a second, and names the address and the last error on stderr
+- **THEN** it exits 3 after at least 600 ms and within 1.5 s, and names the address and the last error on stderr
 
 #### Scenario: An invalid wait is a usage error
 

@@ -7,7 +7,7 @@ container publishes no ports, so run both in one container:
 scripts/dev-vm shell
 cargo build --locked --release -p perfcache-cli
 target/release/perfcache server --memory-limit 512Mi 2>/tmp/server.log &
-until target/release/perfcache ping >/dev/null 2>&1; do sleep 0.1; done
+target/release/perfcache ping --wait 10s >/dev/null
 target/release/perfcache set greeting hello --ttl 10m
 target/release/perfcache get greeting; echo
 target/release/perfcache ping
@@ -35,7 +35,7 @@ perfcache_entries 1
 | `perfcache get KEY` | Print the value byte for byte, with no newline added |
 | `perfcache set KEY [VALUE] [--ttl DURATION]` | Write VALUE, or else standard input, and print the new version |
 | `perfcache del KEY` | Delete the key |
-| `perfcache ping` | Print the round trip |
+| `perfcache ping [--wait DURATION]` | Print the round trip; with `--wait`, retry until the server answers or the time is up |
 | `perfcache stats` | Print the server's `/metrics` without comments |
 | `perfcache bench` | Run a quick load test, below |
 

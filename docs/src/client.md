@@ -14,7 +14,7 @@ the container publishes no ports. The example is
 scripts/dev-vm shell
 cargo build --locked --release -p perfcache-cli
 target/release/perfcache server 2>/tmp/server.log &
-until target/release/perfcache ping >/dev/null 2>&1; do sleep 0.1; done
+target/release/perfcache ping --wait 10s >/dev/null
 cargo run --locked -p perfcache --example two_tier
 ```
 

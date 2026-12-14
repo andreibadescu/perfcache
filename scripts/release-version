@@ -3,7 +3,7 @@
 # Cargo.toml and Cargo.lock and the chart's version and appVersion. The release workflow runs it
 # before publishing anything.
 #
-#   scripts/release-version v0.1.0
+#   scripts/release-version v0.1.1
 set -eu
 cd "$(dirname "$0")/.."
 [ "$#" -eq 1 ] || { echo 'Usage: scripts/release-version vX.Y.Z' >&2; exit 2; }

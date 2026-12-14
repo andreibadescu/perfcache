@@ -9,9 +9,9 @@ metadata:
   labels:
     app.kubernetes.io/name: perfcache
     app.kubernetes.io/instance: perfcache
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.1.1"
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: perfcache-0.1.0
+    helm.sh/chart: perfcache-0.1.1
 spec:
   podSelector:
     matchLabels:
@@ -37,9 +37,9 @@ metadata:
   labels:
     app.kubernetes.io/name: perfcache
     app.kubernetes.io/instance: perfcache
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.1.1"
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: perfcache-0.1.0
+    helm.sh/chart: perfcache-0.1.1
 spec:
   type: ClusterIP
   selector:
@@ -64,9 +64,9 @@ metadata:
   labels:
     app.kubernetes.io/name: perfcache
     app.kubernetes.io/instance: perfcache
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "0.1.1"
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: perfcache-0.1.0
+    helm.sh/chart: perfcache-0.1.1
 spec:
   # One server: v1 has no clustering, and two replicas would be two caches.
   replicas: 1
@@ -93,7 +93,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: perfcache
-          image: ghcr.io/andreibadescu/perfcache:0.1.0
+          image: ghcr.io/andreibadescu/perfcache:0.1.1
           imagePullPolicy: IfNotPresent
           args: ["server"]
           env:

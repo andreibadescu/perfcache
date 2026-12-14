@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "perfcache"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hashbrown",
  "moka",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "perfcache-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hdrhistogram",
  "perfcache",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "perfcache-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hdrhistogram",
  "perfcache-core",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "perfcache-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hashbrown",
  "proptest",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "perfcache-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hashbrown",
  "perfcache-core",

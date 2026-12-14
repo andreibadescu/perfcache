@@ -39,7 +39,7 @@ helm install perfcache deploy/helm/perfcache --namespace cache --create-namespac
 Each release also publishes it to GHCR, so you can install it from there instead:
 
 ```sh
-helm install perfcache oci://ghcr.io/andreibadescu/charts/perfcache --version 0.1.0 \
+helm install perfcache oci://ghcr.io/andreibadescu/charts/perfcache --version 0.1.1 \
   --namespace cache --create-namespace
 ```
 
@@ -129,7 +129,14 @@ It also checks that a pod in a third namespace cannot reach the client port, and
 that deleting the server pod drains it and brings up a replacement.
 
 Clients connect to the Service: `perfcache.cache.svc:7470` from another namespace
-the NetworkPolicy admits, or `perfcache:7470` from the same one.
+the NetworkPolicy admits, or `perfcache:7470` from the same one. To check a fresh
+install from inside the namespace, wait for the server: kube-proxy can take a
+moment to route a new Service.
+
+```sh
+kubectl --namespace cache run perfcache-cli --rm -it --restart=Never \
+  --image=ghcr.io/andreibadescu/perfcache:0.1.1 -- ping --server perfcache:7470 --wait 30s
+```
 
 ## Verify a release
 
@@ -142,12 +149,12 @@ provenance and an SBOM of its Debian packages (the Rust crates are pinned by
 ```sh
 identity='^https://github.com/andreibadescu/perfcache/\.github/workflows/release\.yml@refs/tags/v'
 issuer=https://token.actions.githubusercontent.com
-cosign verify ghcr.io/andreibadescu/perfcache:0.1.0 \
+cosign verify ghcr.io/andreibadescu/perfcache:0.1.1 \
   --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
-cosign verify ghcr.io/andreibadescu/charts/perfcache:0.1.0 \
+cosign verify ghcr.io/andreibadescu/charts/perfcache:0.1.1 \
   --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
-docker buildx imagetools inspect ghcr.io/andreibadescu/perfcache:0.1.0 --format '{{ json .Provenance }}'
-docker buildx imagetools inspect ghcr.io/andreibadescu/perfcache:0.1.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/andreibadescu/perfcache:0.1.1 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/andreibadescu/perfcache:0.1.1 --format '{{ json .SBOM }}'
 ```
 
 The release notes name the image's digest; pin it with `image.digest`. The
@@ -155,7 +162,7 @@ binaries on the GitHub release come from the image's build stage and need glibc
 2.36 or later. Each has a SHA-256 file and a cosign bundle:
 
 ```sh
-file=perfcache-0.1.0-x86_64-linux-gnu.tar.gz
+file=perfcache-0.1.1-x86_64-linux-gnu.tar.gz
 sha256sum -c "$file.sha256"
 cosign verify-blob "$file" --bundle "$file.sigstore.json" \
   --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"

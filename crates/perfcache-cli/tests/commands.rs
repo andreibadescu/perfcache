@@ -5,11 +5,12 @@ mod common;
 mod support;
 
 use std::net::TcpListener;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::config;
 use perfcache_server::Config;
-use support::{Running, closed_port, perfcache, text};
+use support::{BIN, Running, closed_port, perfcache, text};
 
 #[test]
 fn set_get_and_delete_a_key() {
@@ -201,6 +202,51 @@ fn ping_reports_the_round_trip() {
 }
 
 #[test]
+fn ping_waits_for_a_server_that_starts_late() {
+    let addr = closed_port();
+    let server = addr.to_string();
+    let ping = Command::new(BIN)
+        .args(["ping", "--server", &server, "--wait", "10s"])
+        .env_remove("PERFCACHE_SERVER")
+        .env_remove("PERFCACHE_TIMEOUT")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start perfcache ping");
+    std::thread::sleep(Duration::from_millis(500));
+    let running = Running::start(Config {
+        listen: addr,
+        ..config()
+    });
+    let output = ping.wait_with_output().expect("ping finishes");
+    let (stdout, stderr) = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        stdout.contains(&server) && stdout.contains(" ms"),
+        "{stdout}"
+    );
+    drop(running);
+}
+
+#[test]
+fn ping_gives_up_after_the_wait() {
+    let closed = closed_port().to_string();
+    let started = Instant::now();
+    let output = perfcache(&["ping", "--server", &closed, "--wait", "600ms"], &[], b"");
+    let elapsed = started.elapsed();
+    let (stdout, stderr) = text(&output);
+    assert_eq!(output.status.code(), Some(3), "{stdout} {stderr}");
+    assert!(
+        stderr.contains(&closed) && stderr.contains("refused"),
+        "names the address and the last error: {stderr}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(600) && elapsed < Duration::from_millis(1500),
+        "gave up after {elapsed:?}"
+    );
+}
+
+#[test]
 fn stats_prints_the_servers_metrics() {
     let running = Running::start(config());
     let server = running.addr();
@@ -257,7 +303,7 @@ fn invalid_usage_exits_2() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let server = listener.local_addr().unwrap().to_string();
-    let cases: [(&[&str], &str); 9] = [
+    let cases: [(&[&str], &str); 10] = [
         (&[], "subcommand"),
         (&["frob"], "frob"),
         (&["get"], "KEY"),
@@ -267,6 +313,7 @@ fn invalid_usage_exits_2() {
         (&["set", "k", "v", "--ttl", "soon"], "ttl"),
         (&["get", "k", "--timeout", "0ms"], "timeout"),
         (&["bench", "--connections", "0"], "connections"),
+        (&["ping", "--wait", "soon"], "wait"),
     ];
     for (args, problem) in cases {
         let output = perfcache(&[args, &["--server", &server][..]].concat(), &[], b"");

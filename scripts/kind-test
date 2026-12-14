@@ -59,9 +59,9 @@ for ns in chart plain; do
     security=$(kubectl --namespace "$ns" get pod "$pod" -o jsonpath='{.spec.securityContext.runAsUser} {.spec.containers[0].securityContext.readOnlyRootFilesystem} {.spec.containers[0].securityContext.capabilities.drop[0]} {.spec.automountServiceAccountToken}')
     [ "$security" = '65532 true ALL false' ] || fail "security context in $ns: $security"
     echo "pod $pod: runAsUser, readOnlyRootFilesystem, drop, token = $security"
-    # A new pod's address reaches the network policy a moment after it starts,
-    # so the first connection may need a retry: allow 10 s.
-    cli "$ns" ping --server perfcache:7470 --timeout 10s
+    # A new Service and a new pod take a moment to reach kube-proxy and the
+    # network policy, so the first command waits for the server.
+    cli "$ns" ping --server perfcache:7470 --wait 60s
     cli "$ns" set greeting "hello from $ns" --server perfcache:7470 --timeout 10s
     got=$(cli "$ns" get greeting --server perfcache:7470 --timeout 10s)
     [ "$got" = "hello from $ns" ] || fail "get in $ns returned '$got'"
@@ -106,10 +106,6 @@ done
 kubectl --namespace chart wait --for=condition=Ready "pod/$new" --timeout 180s
 echo "replacement $new is ready"
 # kind's network policy controller can take several seconds to admit traffic
-# between two new pods; a client reconnects, and so does this check.
-for attempt in 1 2 3 4 5 6; do
-    if cli chart ping --server perfcache:7470 --timeout 10s; then break; fi
-    [ "$attempt" -lt 6 ] || fail 'the replacement does not answer'
-    echo "attempt $attempt failed, retrying"
-done
+# between two new pods; a client reconnects, and this check waits.
+cli chart ping --server perfcache:7470 --wait 60s || fail 'the replacement does not answer'
 echo 'kind test passed'
