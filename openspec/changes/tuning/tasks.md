@@ -15,6 +15,7 @@
 ## 4. Repairs
 
 - [x] R1 Size the worst case with `--max-connections`, measure the allocator's share and recommend `MALLOC_ARENA_MAX=2`, state the invalidation queue's byte cap, and correct the shard, connection, CPU, timeout and wording details
+- [ ] R2 Base the allocator allowance on long default-arena runs and do not recommend `MALLOC_ARENA_MAX`, and correct the shards-per-thread sentence
 
 ## Evidence
 

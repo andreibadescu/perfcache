@@ -22,8 +22,8 @@ name:
 The throughput differences are run-to-run noise. Open-loop latency at 64 and 256
 shards was not measured cleanly (the load generator itself lagged in those runs),
 and with only 2 server CPUs the runs cannot show the lock contention more shards
-would relieve on a larger machine; the default already gives 32 shards per worker
-thread there. What does trade latency against memory is how much memory each tier
+would relieve on a larger machine; the default of 64 still leaves four or more
+shards per worker thread on machines of up to 16 CPUs. What does trade latency against memory is how much memory each tier
 gets and how much each connection may hold, and those depend on the deployment,
 so this page explains them instead.
 
@@ -56,13 +56,15 @@ about 200 to 250 bytes of bookkeeping per entry (10,000 entries of 100-byte
 values accounted 3.0 MB in the lab). Set `--memory-limit` to that, or to what you
 can afford. The process then needs more than the limit:
 
-- **The allocator.** glibc keeps memory freed by evicted entries in per-thread
-  arenas. With `MALLOC_ARENA_MAX=2` in the server's environment, resident memory
-  stayed under 1.2 times the accounted entries after 6 million random writes of
-  100 to 1,000-byte values (128 MiB limit, 4 connections); with the default
-  arenas it reached 1.46 times and kept climbing, to about 1.7 times by 12
-  million. Throughput was the same either way in the lab. Set it in the server's
-  environment, and allow 1.3 times the limit with it and 1.75 times without.
+- **The allocator.** glibc keeps memory freed by evicted entries in its arenas.
+  After filling, resident memory was about 1.1 times the accounted entries. When
+  entries are replaced continually it climbs: with random writes of 100 to
+  1,000-byte values (128 MiB limit, 4 connections) it reached 1.5 times after 6
+  million writes and levelled off between 1.74 and 1.80 times after 26 million
+(two runs). Allow twice
+  the limit for a cache that churns. Capping glibc's arenas with
+  `MALLOC_ARENA_MAX=2` lowered this in some runs, but not reliably, and cost 20
+  to 35% of throughput with 4 worker threads, so it is not recommended.
 - **Connections, typically:** an idle connection holds about 14 KiB (measured
   with 200 subscribed connections). A connection keeps a read buffer as large as
   the largest request it has sent, up to 1 MiB, so count 32 KiB each with small
@@ -72,16 +74,16 @@ can afford. The process then needs more than the limit:
   [L2 server](server.md#memory) page, about 12.3 MiB per connection at the default
   limits, reached only by clients that send large frames and stop reading.
 
-For example, a 1 GiB working set with values up to a few KiB, 200 application
-connections and `--max-connections 400`, with `MALLOC_ARENA_MAX=2`:
+For example, a 1 GiB working set that churns, with values up to a few KiB, 200
+application connections and `--max-connections 400`:
 
 | | Memory |
 | --- | --- |
 | `--memory-limit` | 1 GiB |
-| Typical: 1 GiB × 1.3 + 200 × 32 KiB | about 1.31 GiB |
-| Worst case at the default frame and value limits: 1 GiB × 1.3 + 400 × 12.3125 MiB | about 6.11 GiB |
-| Worst case with `--max-frame 2Mi`: 1 GiB × 1.3 + 400 × 6.3125 MiB | about 3.77 GiB |
-| Worst case with `--max-value-size 64Ki --max-frame 256Ki`: 1 GiB × 1.3 + 400 × 3.5625 MiB | about 2.69 GiB |
+| Typical: 1 GiB × 2 + 200 × 32 KiB | about 2.01 GiB |
+| Worst case at the default frame and value limits: 1 GiB × 2 + 400 × 12.3125 MiB | about 6.81 GiB |
+| Worst case with `--max-frame 2Mi`: 1 GiB × 2 + 400 × 6.3125 MiB | about 4.47 GiB |
+| Worst case with `--max-value-size 64Ki --max-frame 256Ki`: 1 GiB × 2 + 400 × 3.5625 MiB | about 3.39 GiB |
 
 Request the typical figure and set the limit at the worst case for the limits you
 choose, lowering `--max-frame`, `--max-value-size` or `--max-connections` until
