@@ -303,7 +303,7 @@ fn invalid_usage_exits_2() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let server = listener.local_addr().unwrap().to_string();
-    let cases: [(&[&str], &str); 10] = [
+    let cases: [(&[&str], &str); 12] = [
         (&[], "subcommand"),
         (&["frob"], "frob"),
         (&["get"], "KEY"),
@@ -314,6 +314,8 @@ fn invalid_usage_exits_2() {
         (&["get", "k", "--timeout", "0ms"], "timeout"),
         (&["bench", "--connections", "0"], "connections"),
         (&["ping", "--wait", "soon"], "wait"),
+        (&["ping", "--wait", "9999999999999999999s"], "wait"),
+        (&["bench", "--duration", "9999999999999999999s"], "duration"),
     ];
     for (args, problem) in cases {
         let output = perfcache(&[args, &["--server", &server][..]].concat(), &[], b"");

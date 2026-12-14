@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use perfcache_core::protocol::MAX_KEY_LEN;
 use perfcache_server::config::{parse_bytes, parse_duration};
@@ -169,6 +169,18 @@ impl Args {
                     .map_err(|reason| invalid(source, value, &reason))
             })
             .transpose()
+    }
+
+    /// A duration option that a deadline can be counted from: greater than zero and
+    /// short enough to add to the current time.
+    pub(crate) fn span(&self, name: &str) -> Result<Option<Duration>, Failure> {
+        let span = self.duration(name)?;
+        if let (Some(span), Some((source, value))) = (span, self.get(name))
+            && Instant::now().checked_add(span).is_none()
+        {
+            return Err(invalid(source, value, "is too long"));
+        }
+        Ok(span)
     }
 
     /// A count option within `range`, or `default`.

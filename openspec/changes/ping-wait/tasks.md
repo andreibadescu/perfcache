@@ -8,6 +8,7 @@
 
 - [x] 2.1 Use `ping --wait` in the docs and `scripts/kind-test`, set the version to 0.1.1 in Cargo.toml, Cargo.lock and the chart, and regenerate the manifest
 - [x] 2.2 Run `./check` and the kind test in the lab, and record the evidence
+- [ ] R1 Refuse a `--wait` or bench `--duration` too long to count a deadline from, wait as long for the refused client in the kind test as for the admitted ones, and say that the last attempt can overrun the wait
 
 ## Evidence
 

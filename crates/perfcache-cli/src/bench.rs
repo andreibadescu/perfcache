@@ -91,9 +91,7 @@ impl Settings {
             timeout: args.timeout()?,
             connections: args.count(CONNECTIONS.name, 4, 1..=1024)?,
             pipeline: args.count(PIPELINE.name, 16, 1..=1024)?,
-            duration: args
-                .duration(DURATION.name)?
-                .unwrap_or(Duration::from_secs(5)),
+            duration: args.span(DURATION.name)?.unwrap_or(Duration::from_secs(5)),
             keys: args.count(KEYS.name, 10_000, 1..=100_000_000)?,
             value_size: args.bytes(VALUE_SIZE.name, 100, 0..=1 << 30)?,
             reads: args.count(READS.name, 90, 0..=100)?,

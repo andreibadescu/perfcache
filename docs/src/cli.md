@@ -35,7 +35,7 @@ perfcache_entries 1
 | `perfcache get KEY` | Print the value byte for byte, with no newline added |
 | `perfcache set KEY [VALUE] [--ttl DURATION]` | Write VALUE, or else standard input, and print the new version |
 | `perfcache del KEY` | Delete the key |
-| `perfcache ping [--wait DURATION]` | Print the round trip; with `--wait`, retry until the server answers or the time is up |
+| `perfcache ping [--wait DURATION]` | Print the round trip; with `--wait`, retry until the server answers or the time is up, which the last attempt can overrun by its own `--timeout` |
 | `perfcache stats` | Print the server's `/metrics` without comments |
 | `perfcache bench` | Run a quick load test, below |
 

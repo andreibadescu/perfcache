@@ -72,9 +72,9 @@ done
 
 step "a client in another namespace"
 kubectl create namespace other
-# The same 10 s the admitted clients get, so a slow policy controller cannot make
+# The same wait the admitted clients get, so a slow policy controller cannot make
 # a wrongly admitted client look refused.
-if cli other ping --server perfcache.chart:7470 --timeout 10s; then
+if cli other ping --server perfcache.chart:7470 --wait 60s; then
     fail 'the NetworkPolicy let a client from another namespace in'
 fi
 echo 'client port: refused from namespace other, as intended'

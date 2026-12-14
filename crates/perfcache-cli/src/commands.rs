@@ -119,7 +119,7 @@ fn del(args: &Args) -> Result<(), Failure> {
 
 fn ping(args: &Args) -> Result<(), Failure> {
     let (server, timeout) = (args.server()?, args.timeout()?);
-    let deadline = args.duration(WAIT.name)?.map(|wait| Instant::now() + wait);
+    let deadline = args.span(WAIT.name)?.map(|wait| Instant::now() + wait);
     let millis = loop {
         match ping_once(&server, timeout) {
             Ok(millis) => break millis,
