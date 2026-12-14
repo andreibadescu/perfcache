@@ -242,7 +242,7 @@ async fn slow_subscriber_gets_a_full_reset() {
         metrics.invalidations < 2_000,
         "the queue was dropped, not delivered"
     );
-    // One reset per overflow: the server queues no new reset until the last one is written.
+    // Resets stay few: at most one is queued at a time, and one written per batch.
     assert!(resets < 20, "{resets} resets");
     assert_eq!(
         server.state().metrics.resets_sent.load(Ordering::Relaxed),

@@ -46,8 +46,9 @@ NetworkPolicy, or loopback. The HTTP port exposes health and metrics, not data.
 `--memory-limit` bounds the entries. Connections need memory on top of it, and
 each one is bounded:
 
-- its read buffer: up to `--max-frame` plus 16 KiB while a large request
-  arrives, given back once it has been handled;
+- its read buffer: up to `--max-frame`, and 16 KiB of slack counted with the
+  small buffers below, while a large request arrives, given back once it has
+  been handled;
 - the request it is handling: one value of up to `--max-value-size`, or a key
   of up to 64 KiB. A write over the value limit is refused straight from the
   read buffer, without a copy. A frame only servers send, or anything but

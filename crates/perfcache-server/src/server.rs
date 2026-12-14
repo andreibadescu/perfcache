@@ -827,9 +827,9 @@ async fn write_loop(
         }
         pending_bytes = 0;
         write_replies(&mut writer, &mut pending, &mut buffer).await?;
-        // A reset follows the replies batched with it, so the overflow flag clears
-        // with the write that carries it: a key the client reads after the reset
-        // is invalidated again.
+        // A reset follows the replies batched with it, so a reply the client reads
+        // before the reset is discarded by the client, and a key it reads after the
+        // reset is invalidated again.
         if reset_pending {
             // Invalidations resume before the reset is written: those queued from
             // here follow it, so none can be lost between the client reading the
