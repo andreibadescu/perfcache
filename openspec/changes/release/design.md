@@ -13,8 +13,18 @@
   then `cosign sign` on the pushed digest.
 - **Binaries.** `docker buildx build --target binary --output type=local` runs the
   same pinned Debian 12 build stage, so the binaries need glibc 2.36 or later like
-  the image's, and match it bit for bit in toolchain and dependencies. Each is
-  packed with the two licence files and gets a SHA-256 file.
+  the image's, with the same toolchain and dependencies. Each is packed with the
+  two licence files and gets a SHA-256 file and a keyless `cosign sign-blob`
+  bundle.
+- **Refusals.** The `check` job fails while the repository is private, so no
+  public transparency-log entry names a private repository, and when the tag
+  already has a GitHub release, so a re-pushed tag or "Re-run all jobs" cannot
+  move a released version; "Re-run failed jobs" on a run that failed before the
+  release still works. `scripts/release-version` also compares `Cargo.lock`.
+- **Builder and SBOM.** `setup-buildx-action` runs BuildKit v0.35.1 and the SBOM
+  uses buildkit-syft-scanner 1.13.0, both by digest. The build stage sets
+  `BUILDKIT_SBOM_SCAN_STAGE`, so the SBOM lists the crates from `Cargo.lock`
+  rather than only the distroless packages.
 - **Release.** `gh release create --verify-tag` with the four files and notes that
   name the image digest and how to verify it.
 - **Hardening.** `permissions: {}` at the top; per job only `contents: read`,

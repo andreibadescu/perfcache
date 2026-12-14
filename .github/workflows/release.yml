@@ -16,16 +16,36 @@ concurrency:
 env:
   IMAGE: ghcr.io/andreibadescu/perfcache
   CHARTS: oci://ghcr.io/andreibadescu/charts
+  # The builder and the SBOM scanner produce the image, its provenance and its
+  # SBOM, so they are pinned too.
+  BUILDKIT: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+  SBOM_SCANNER: docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
 
 jobs:
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
+      # Read the code and look up existing releases.
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Refuse a private repository or a version already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "$PRIVATE" != false ]; then
+            echo 'The repository is private: make it public before releasing.' >&2
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "$GITHUB_REF_NAME is already released: release a new version instead." >&2
+            exit 1
+          fi
       - name: Tag matches the versions
         run: scripts/release-version "$GITHUB_REF_NAME"
       - name: Tests
@@ -43,7 +63,9 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
+      # Push the platform image by digest.
       contents: read
       packages: write
     steps:
@@ -51,6 +73,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT }}
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -65,7 +89,7 @@ jobs:
           build-args: REVISION=${{ github.sha }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           provenance: mode=max
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
       - name: Keep the digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -82,7 +106,9 @@ jobs:
   publish-image:
     needs: image
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
+      # Tag the joined image, and sign it keylessly with the workflow's identity.
       packages: write
       id-token: write
     outputs:
@@ -94,6 +120,8 @@ jobs:
           path: digests
           merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT }}
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -119,7 +147,9 @@ jobs:
   chart:
     needs: publish-image
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
+      # Push the chart and sign it keylessly.
       contents: read
       packages: write
       id-token: write
@@ -162,14 +192,22 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
+      # Read the code, and sign the archives keylessly.
       contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build in the image's build stage and pack
+        with:
+          driver-opts: image=${{ env.BUILDKIT }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.6
+      - name: Build in the image's build stage, pack and sign
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -180,6 +218,7 @@ jobs:
           cp out/perfcache LICENSE-MIT LICENSE-APACHE "$name/"
           tar -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          cosign sign-blob --yes --bundle "dist/$name.tar.gz.sigstore.json" "dist/$name.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.arch }}
@@ -189,7 +228,9 @@ jobs:
   release:
     needs: [binaries, publish-image, chart]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
+      # Create the release.
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -208,8 +249,8 @@ jobs:
           cat > notes.md <<NOTES
           Image: \`$IMAGE:$version\` (\`$IMAGE@$IMAGE_DIGEST\`), linux/amd64 and linux/arm64.
           Chart: \`helm install perfcache $CHARTS/perfcache --version $version\` (digest \`$CHART_DIGEST\`).
-          Binaries: Linux, glibc 2.36 or later, with SHA-256 files.
+          Binaries: Linux, glibc 2.36 or later, each with a SHA-256 file and a cosign bundle.
 
-          Verify the image and chart signatures with cosign, as described in docs/src/deploy.md.
+          Verify the image, chart and binary signatures with cosign, as described in docs/src/deploy.md.
           NOTES
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "perfcache $version" --notes-file notes.md dist/*

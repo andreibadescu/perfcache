@@ -45,3 +45,5 @@ openspec
 bench
 deploy
 .agents
+dist
+out

@@ -30,10 +30,15 @@ CLI: `docker run --rm perfcache ping --server HOST:7470`. Ports: 7470 for client
 
 ## Helm
 
-The chart is in `deploy/helm/perfcache`, and each release publishes it to GHCR:
+The chart is in `deploy/helm/perfcache`:
 
 ```sh
 helm install perfcache deploy/helm/perfcache --namespace cache --create-namespace
+```
+
+Each release also publishes it to GHCR, so you can install it from there instead:
+
+```sh
 helm install perfcache oci://ghcr.io/andreibadescu/charts/perfcache --version 0.1.0 \
   --namespace cache --create-namespace
 ```
@@ -128,10 +133,10 @@ the NetworkPolicy admits, or `perfcache:7470` from the same one.
 
 ## Verify a release
 
-Each release is built by `.github/workflows/release.yml` from a signed tag. The
-image (linux/amd64 and linux/arm64) and the chart are signed with cosign through
-the workflow's GitHub identity, and the image carries build provenance and an
-SBOM:
+Each release is built by `.github/workflows/release.yml` from a version tag. The
+image (linux/amd64 and linux/arm64), the chart and the binaries are signed with
+cosign through the workflow's GitHub identity, and the image carries build
+provenance and an SBOM:
 
 ```sh
 identity='^https://github.com/andreibadescu/perfcache/\.github/workflows/release\.yml@refs/tags/v'
@@ -145,9 +150,12 @@ docker buildx imagetools inspect ghcr.io/andreibadescu/perfcache:0.1.0 --format 
 ```
 
 The release notes name the image's digest; pin it with `image.digest`. The
-binaries on the GitHub release come from the image's build stage, need glibc
-2.36 or later, and each has a SHA-256 file:
+binaries on the GitHub release come from the image's build stage and need glibc
+2.36 or later. Each has a SHA-256 file and a cosign bundle:
 
 ```sh
-sha256sum -c perfcache-0.1.0-x86_64-linux-gnu.tar.gz.sha256
+file=perfcache-0.1.0-x86_64-linux-gnu.tar.gz
+sha256sum -c "$file.sha256"
+cosign verify-blob "$file" --bundle "$file.sigstore.json" \
+  --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer"
 ```

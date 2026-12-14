@@ -19,8 +19,10 @@ provenance and an SBOM; the owner, who releases by pushing a signed tag.
   arm64 runner with provenance and an SBOM, joins them into one multi-arch image on
   GHCR and signs it with cosign through GitHub's OIDC identity; packages the chart,
   pushes it to GHCR as an OCI artifact and signs it; builds the Linux binaries for
-  both architectures in the image's build stage; and creates the GitHub release
-  with the binaries and their checksums.
+  both architectures in the image's build stage and signs them; and creates the
+  GitHub release with the binaries, their checksums and signature bundles. It
+  refuses to run while the repository is private or for a version already
+  released.
 - Every action is pinned by commit, each job has only the permissions it needs, and
   no tag-controlled text reaches a shell unquoted.
 - `scripts/release-version` checks a tag against the versions; the workflow and

@@ -9,6 +9,8 @@
 FROM rust@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
 # The image's own toolchain, so rust-toolchain.toml does not fetch lint components.
 ENV RUSTUP_TOOLCHAIN=1.100.1 CARGO_TERM_COLOR=never
+# Let the SBOM scanner see this stage, where Cargo.lock names every crate.
+ARG BUILDKIT_SBOM_SCAN_STAGE=true
 WORKDIR /src
 COPY . .
 RUN cargo build --locked --release -p perfcache-cli \
