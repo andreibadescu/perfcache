@@ -287,3 +287,25 @@ async fn a_connection_that_never_sends_hello_is_closed() {
     let mut client = Raw::ready(server.addr(), false).await;
     assert_eq!(reply(client.call(2, &Frame::Ping).await).status, Status::Ok);
 }
+
+#[tokio::test]
+async fn an_oversized_write_with_invalid_flags_closes_the_connection() {
+    let server = Server::start(config()).await.unwrap();
+    let mut client = Raw::ready(server.addr(), false).await;
+    let mut frame = Vec::new();
+    perfcache_core::protocol::encode(2, &set(b"k", &vec![b'x'; 100_000], 0), &mut frame).unwrap();
+    frame[5] = 1;
+    client.send_bytes(&frame).await;
+    let error = client.recv().await.expect("an error frame");
+    assert!(
+        matches!(
+            error.frame,
+            Frame::Error {
+                code: ErrorCode::BAD_REQUEST,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(client.recv().await.is_none(), "the connection is closed");
+}

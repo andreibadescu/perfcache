@@ -5,14 +5,14 @@
 mod common;
 mod support;
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::{Raw, http_get, metric};
 use perfcache_core::protocol::{
-    Decoded, ErrorCode, Frame, PROTOCOL_VERSION, Reply, Status, encode,
+    Decoded, ErrorCode, Frame, PROTOCOL_VERSION, Reply, Status, decode, encode,
 };
 use support::{BIN, Process};
 
@@ -46,6 +46,40 @@ fn hello_and(wants_invalidations: bool, frames: impl IntoIterator<Item = Frame>)
 }
 
 const MIB: u64 = 1 << 20;
+
+/// Frames read from a blocking stream.
+struct Frames {
+    stream: TcpStream,
+    buffer: Vec<u8>,
+}
+
+impl Frames {
+    fn next(&mut self) -> Decoded {
+        loop {
+            if let Some(decoded) = decode(&self.buffer, 64 << 20).expect("a valid frame") {
+                self.buffer.drain(..decoded.len);
+                return decoded;
+            }
+            let mut chunk = vec![0; 1 << 20];
+            let n = self.stream.read(&mut chunk).expect("a frame in time");
+            assert!(n > 0, "the server closed the connection");
+            self.buffer.extend_from_slice(&chunk[..n]);
+        }
+    }
+}
+
+async fn answer_within_a_second(raw: &mut Raw) -> Option<Decoded> {
+    tokio::time::timeout(Duration::from_secs(1), raw.recv())
+        .await
+        .expect("an answer within a second")
+}
+
+/// The 10-byte header of a frame with this opcode whose length field says 8 MiB.
+fn header_of_8_mib_frame(opcode: u8) -> Vec<u8> {
+    let mut header = (8u32 << 20).to_le_bytes().to_vec();
+    header.extend_from_slice(&[opcode, 0, 2, 0, 0, 0]);
+    header
+}
 
 #[test]
 fn sigterm_drains_in_flight_requests() {
@@ -530,4 +564,170 @@ fn stalled_connections_stay_within_the_documented_bound() {
         "{per_connection} bytes per connection"
     );
     drop(stalled);
+}
+
+#[test]
+fn server_only_and_early_frames_are_refused_from_their_header() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start(&[]);
+    runtime.block_on(async {
+        // A REPLY is a server's frame; 0x81 is its opcode.
+        let mut late = Raw::ready(process.addr, false).await;
+        late.send_bytes(&header_of_8_mib_frame(0x81)).await;
+        let error = answer_within_a_second(&mut late)
+            .await
+            .expect("an error frame");
+        assert!(
+            matches!(
+                error.frame,
+                Frame::Error {
+                    code: ErrorCode::BAD_REQUEST,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(late.recv().await.is_none(), "the connection is closed");
+        // A SET before HELLO; 0x03 is its opcode.
+        let mut early = Raw::connect(process.addr).await;
+        early.send_bytes(&header_of_8_mib_frame(0x03)).await;
+        let error = answer_within_a_second(&mut early)
+            .await
+            .expect("an error frame");
+        assert!(
+            matches!(
+                error.frame,
+                Frame::Error {
+                    code: ErrorCode::HANDSHAKE_REQUIRED,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(early.recv().await.is_none(), "the connection is closed");
+        let mut other = Raw::ready(process.addr, false).await;
+        assert_eq!(reply(other.call(2, &Frame::Ping).await).status, Status::Ok);
+    });
+}
+
+#[test]
+fn large_replies_after_small_ones_are_not_held_twice() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start(&[
+        "--max-frame",
+        "64Mi",
+        "--max-value-size",
+        "32Mi",
+        "--shards",
+        "1",
+        "--memory-limit",
+        "128Mi",
+    ]);
+    runtime.block_on(async {
+        let mut setter = Raw::ready(process.addr, false).await;
+        let written = setter.call(2, &set(b"big", &vec![b'v'; 32 << 20], 0)).await;
+        assert_eq!(reply(written).status, Status::Ok);
+    });
+    let before = process.resident_bytes();
+    let read = || Frame::Get {
+        key: b"big".to_vec(),
+    };
+    let requests = hello_and(false, [Frame::Ping, read(), read()]);
+    let stalled: Vec<TcpStream> = (0..4)
+        .map(|_| {
+            let mut stream = TcpStream::connect(process.addr).unwrap();
+            stream.write_all(&requests).unwrap();
+            stream
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs(2));
+    let per_connection = process.peak_resident_bytes().saturating_sub(before) / 4;
+    println!(
+        "{} MiB per stalled connection at the peak",
+        per_connection / MIB
+    );
+    assert!(
+        per_connection < 48 * MIB,
+        "{} MiB per connection",
+        per_connection / MIB
+    );
+    drop(stalled);
+}
+
+#[test]
+fn a_key_read_after_a_reset_is_invalidated() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start(&[
+        "--max-frame",
+        "64Mi",
+        "--max-value-size",
+        "32Mi",
+        "--shards",
+        "1",
+        "--memory-limit",
+        "128Mi",
+        "--invalidation-queue",
+        "4",
+    ]);
+    let mut writer = runtime.block_on(Raw::ready(process.addr, false));
+    let mut write = |id: u32, key: &[u8], value: &[u8]| {
+        reply(runtime.block_on(writer.call(id, &set(key, value, 0)))).version
+    };
+    write(2, b"big", &vec![b'v'; 16 << 20]);
+    write(3, b"y", b"old");
+    // The subscriber asks for a large value and does not read, so the server's
+    // writer blocks while other writes overflow its invalidations.
+    let mut subscriber = TcpStream::connect(process.addr).unwrap();
+    let big = || Frame::Get {
+        key: b"big".to_vec(),
+    };
+    subscriber.write_all(&hello_and(true, [big()])).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    for i in 0..10u32 {
+        write(10 + i, format!("k{i}").as_bytes(), b"v");
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let mut request = Vec::new();
+    encode(3, &big(), &mut request).unwrap();
+    subscriber.write_all(&request).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    subscriber
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut frames = Frames {
+        stream: subscriber.try_clone().unwrap(),
+        buffer: Vec::new(),
+    };
+    let mut replies = Vec::new();
+    loop {
+        let decoded = frames.next();
+        match decoded.frame {
+            Frame::Reset => break,
+            Frame::Reply(_) => replies.push(decoded.request_id),
+            Frame::Welcome(_) | Frame::Invalidate { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(replies, [2, 3], "the reset follows both large replies");
+    request.clear();
+    encode(4, &Frame::Get { key: b"y".to_vec() }, &mut request).unwrap();
+    subscriber.write_all(&request).unwrap();
+    loop {
+        let decoded = frames.next();
+        if decoded.request_id == 4 {
+            assert_eq!(reply(decoded.frame).value, b"old");
+            break;
+        }
+    }
+    let version = write(30, b"y", b"new");
+    subscriber
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    loop {
+        if let Frame::Invalidate { entries } = frames.next().frame
+            && entries.iter().any(|(key, v)| key == b"y" && *v == version)
+        {
+            break;
+        }
+    }
 }

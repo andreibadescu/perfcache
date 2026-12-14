@@ -9,7 +9,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use perfcache_core::protocol::{
-    self, Decoded, ErrorCode, Frame, PROTOCOL_VERSION, Reply, SUPPORTED_VERSIONS, Status, Welcome,
+    self, Decoded, ErrorCode, Frame, Opcode, PROTOCOL_VERSION, Reply, SUPPORTED_VERSIONS, Status,
+    Welcome,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -423,6 +424,20 @@ impl Connection<'_> {
         loop {
             let mut start = 0;
             loop {
+                // A frame the connection must not send is refused from its header,
+                // without waiting for the rest or decoding it.
+                if let Some(header) = protocol::peek_header(&buffer[start..])
+                    && let Some(op) = header.opcode
+                {
+                    if !self.handshaken && op != Opcode::Hello {
+                        self.refuse_before_hello(header.request_id, op.name()).await;
+                        return;
+                    }
+                    if self.handshaken && !op.from_client() {
+                        self.refuse_unexpected(header.request_id, op.name()).await;
+                        return;
+                    }
+                }
                 // An oversized value is refused from the buffer, without decoding it,
                 // so it is never copied out only to be dropped.
                 if let Some(set) = protocol::peek_set(&buffer[start..])
@@ -551,21 +566,9 @@ impl Connection<'_> {
                 }
             }
             other => {
-                log(
-                    "warn",
-                    &format!(
-                        "connection {}: closing after unexpected {}",
-                        self.peer,
-                        name(&other)
-                    ),
-                );
-                Metrics::inc(&state.metrics.frame_errors);
-                self.error(
-                    request_id,
-                    ErrorCode::BAD_REQUEST,
-                    format!("unexpected {}", name(&other)),
-                )
-                .await;
+                let what = name(&other);
+                drop(other);
+                self.refuse_unexpected(request_id, what).await;
                 return Next::Close;
             }
         };
@@ -579,21 +582,9 @@ impl Connection<'_> {
             wants_invalidations,
         } = frame
         else {
-            log(
-                "warn",
-                &format!(
-                    "connection {}: first frame was {}, not HELLO",
-                    self.peer,
-                    name(&frame)
-                ),
-            );
-            Metrics::inc(&state.metrics.frame_errors);
-            self.error(
-                request_id,
-                ErrorCode::HANDSHAKE_REQUIRED,
-                "send HELLO first".into(),
-            )
-            .await;
+            let what = name(&frame);
+            drop(frame);
+            self.refuse_before_hello(request_id, what).await;
             return Next::Close;
         };
         let supported = SUPPORTED_VERSIONS
@@ -632,6 +623,33 @@ impl Connection<'_> {
         };
         debug_assert_eq!(welcome.versions.first(), Some(&PROTOCOL_VERSION));
         self.send(request_id, &Frame::Welcome(welcome)).await
+    }
+
+    /// Refuses a first frame that is not `HELLO`. The caller closes the connection.
+    async fn refuse_before_hello(&self, request_id: u32, what: &str) {
+        log(
+            "warn",
+            &format!(
+                "connection {}: first frame was {what}, not HELLO",
+                self.peer
+            ),
+        );
+        Metrics::inc(&self.state.metrics.frame_errors);
+        let message = "send HELLO first".to_owned();
+        self.error(request_id, ErrorCode::HANDSHAKE_REQUIRED, message)
+            .await;
+    }
+
+    /// Refuses a frame clients must not send. The caller closes the connection.
+    async fn refuse_unexpected(&self, request_id: u32, what: &str) {
+        log(
+            "warn",
+            &format!("connection {}: closing after unexpected {what}", self.peer),
+        );
+        Metrics::inc(&self.state.metrics.frame_errors);
+        let message = format!("unexpected {what}");
+        self.error(request_id, ErrorCode::BAD_REQUEST, message)
+            .await;
     }
 
     /// Refuses a write whose value is over the limit. The connection stays open.
@@ -774,7 +792,7 @@ async fn write_loop(
                 }
                 None => open = false,
             },
-            Some(push) = pushes.recv() => reset_pending |= take_push(push, &subscriber, &mut invalidations, &mut buffer),
+            Some(push) = pushes.recv() => reset_pending |= take_push(push, &subscriber, &mut invalidations),
         }
         while pending_bytes < FLUSH_BYTES {
             match replies.try_recv() {
@@ -790,10 +808,16 @@ async fn write_loop(
             }
         }
         while let Ok(push) = pushes.try_recv() {
-            reset_pending |= take_push(push, &subscriber, &mut invalidations, &mut buffer);
+            reset_pending |= take_push(push, &subscriber, &mut invalidations);
         }
         pending_bytes = 0;
         write_replies(&mut writer, &mut pending, &mut buffer).await?;
+        // A reset follows the replies batched with it, so the overflow flag clears
+        // with the write that carries it: a key the client reads after the reset
+        // is invalidated again.
+        if reset_pending {
+            let _ = protocol::encode(0, &Frame::Reset, &mut buffer);
+        }
         let sent = invalidations.len() as u64;
         encode_invalidations(&mut invalidations, &mut buffer, max_frame);
         state
@@ -820,8 +844,7 @@ async fn write_loop(
 
 /// Writes replies in order: small ones gathered in `buffer`, large ones from their
 /// own allocation, so a large reply is never held twice. Each reply's budget share
-/// is returned once it has been written. Leaves `buffer` holding the small
-/// replies not yet written, after any pushes already in it.
+/// is returned once it has been written. Leaves `buffer` empty.
 async fn write_replies(
     writer: &mut OwnedWriteHalf,
     pending: &mut Vec<Queued>,
@@ -849,12 +872,7 @@ async fn write_replies(
 }
 
 /// Takes one queued push. Returns `true` for a reset.
-fn take_push(
-    push: Push,
-    subscriber: &Subscriber,
-    invalidations: &mut Vec<(Vec<u8>, u64)>,
-    buffer: &mut Vec<u8>,
-) -> bool {
+fn take_push(push: Push, subscriber: &Subscriber, invalidations: &mut Vec<(Vec<u8>, u64)>) -> bool {
     match push {
         Push::Invalidate(key, version) => {
             subscriber.queued.fetch_sub(1, Ordering::AcqRel);
@@ -869,7 +887,6 @@ fn take_push(
         }
         Push::Reset => {
             invalidations.clear();
-            let _ = protocol::encode(0, &Frame::Reset, buffer);
             true
         }
     }

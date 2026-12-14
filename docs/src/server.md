@@ -49,7 +49,9 @@ each one is bounded:
 - its read buffer: up to `--max-frame` plus 16 KiB while a large request
   arrives, given back once it has been handled;
 - the request it is handling: one value of up to `--max-value-size`. A write
-  over that limit is refused straight from the read buffer, without a copy;
+  over that limit is refused straight from the read buffer, without a copy, and
+  a frame a client must never send, or anything but `HELLO` before the
+  handshake, is refused from its header and the connection closed;
 - its replies waiting to be written: at most the larger of 1 MiB and
   `--max-value-size` plus 64 KiB. A client that stops reading stops its
   connection's reader, so its requests wait in the kernel's socket buffers;

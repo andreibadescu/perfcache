@@ -212,6 +212,96 @@ pub fn declared_len(bytes: &[u8]) -> Option<usize> {
     Some(u32::from_le_bytes(field) as usize + LENGTH_FIELD)
 }
 
+/// A frame's kind, from its opcode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opcode {
+    /// `HELLO`, from a client.
+    Hello,
+    /// `GET`, from a client.
+    Get,
+    /// `SET`, from a client.
+    Set,
+    /// `DEL`, from a client.
+    Del,
+    /// `PING`, from a client.
+    Ping,
+    /// `WELCOME`, from a server.
+    Welcome,
+    /// `REPLY`, from a server.
+    Reply,
+    /// `ERROR`, from a server.
+    Error,
+    /// `INVALIDATE`, from a server.
+    Invalidate,
+    /// `RESET`, from a server.
+    Reset,
+}
+
+impl Opcode {
+    fn of(byte: u8) -> Option<Self> {
+        Some(match byte {
+            opcode::HELLO => Self::Hello,
+            opcode::GET => Self::Get,
+            opcode::SET => Self::Set,
+            opcode::DEL => Self::Del,
+            opcode::PING => Self::Ping,
+            opcode::WELCOME => Self::Welcome,
+            opcode::REPLY => Self::Reply,
+            opcode::ERROR => Self::Error,
+            opcode::INVALIDATE => Self::Invalidate,
+            opcode::RESET => Self::Reset,
+            _ => return None,
+        })
+    }
+
+    /// The frame's name, such as `HELLO`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hello => "HELLO",
+            Self::Get => "GET",
+            Self::Set => "SET",
+            Self::Del => "DEL",
+            Self::Ping => "PING",
+            Self::Welcome => "WELCOME",
+            Self::Reply => "REPLY",
+            Self::Error => "ERROR",
+            Self::Invalidate => "INVALIDATE",
+            Self::Reset => "RESET",
+        }
+    }
+
+    /// Whether clients send this frame.
+    #[must_use]
+    pub const fn from_client(self) -> bool {
+        matches!(
+            self,
+            Self::Hello | Self::Get | Self::Set | Self::Del | Self::Ping
+        )
+    }
+}
+
+/// The start of a frame, read before the rest has arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Header {
+    /// The frame's kind, `None` for an unknown opcode.
+    pub opcode: Option<Opcode>,
+    /// The request id.
+    pub request_id: u32,
+}
+
+/// Reads the header of the frame at the start of `bytes` once its first
+/// [`HEADER_LEN`] bytes have arrived, so a server can refuse a frame it must
+/// never receive without waiting for the rest.
+#[must_use]
+pub fn peek_header(bytes: &[u8]) -> Option<Header> {
+    let header = bytes.get(..HEADER_LEN)?;
+    Some(Header {
+        opcode: Opcode::of(header[LENGTH_FIELD]),
+        request_id: u32::from_le_bytes(header[6..HEADER_LEN].try_into().ok()?),
+    })
+}
+
 /// The header of a `SET` frame, read before the frame is decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetHeader {
@@ -648,6 +738,36 @@ mod tests {
             assert_eq!(declared_len(&direct[2..]), Some(direct.len() - 2));
         }
         assert_eq!(declared_len(&[1, 0, 0]), None);
+    }
+
+    #[test]
+    fn frame_headers_are_read_before_the_frame_arrives() {
+        let get = encoded(5, &Frame::Get { key: b"k".to_vec() });
+        let header = peek_header(&get[..HEADER_LEN]).unwrap();
+        assert_eq!((header.opcode, header.request_id), (Some(Opcode::Get), 5));
+        assert!(Opcode::Get.from_client() && !Opcode::Reply.from_client());
+        assert_eq!(peek_header(&get[..HEADER_LEN - 1]), None);
+        let mut unknown = get;
+        unknown[LENGTH_FIELD] = 0x7e;
+        assert_eq!(peek_header(&unknown).unwrap().opcode, None);
+        for (frame, op) in [
+            (Frame::Ping, Opcode::Ping),
+            (Frame::Reset, Opcode::Reset),
+            (
+                Frame::Hello {
+                    version: 1,
+                    wants_invalidations: true,
+                },
+                Opcode::Hello,
+            ),
+        ] {
+            assert_eq!(peek_header(&encoded(1, &frame)).unwrap().opcode, Some(op));
+            assert_eq!(opcode_of(&frame), op_byte(op));
+        }
+    }
+
+    fn op_byte(op: Opcode) -> u8 {
+        (0..=u8::MAX).find(|b| Opcode::of(*b) == Some(op)).unwrap()
     }
 
     #[test]
