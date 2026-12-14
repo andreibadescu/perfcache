@@ -99,3 +99,80 @@ memory limit outside a table rebuild.
 
 - **WHEN** a full store keeps replacing entries of the same size
 - **THEN** its table allocation after 20 times its limit in writes equals the allocation after 2 times
+
+### Requirement: Bounded per-connection memory
+
+The server SHALL bound the memory each connection can hold, SHALL refuse
+connections beyond a configured limit, and SHALL close connections that do not
+complete the handshake in time.
+
+#### Scenario: A client that never reads cannot grow the server
+
+- **WHEN** three connections each pipeline 1,100 reads of a 512 KiB value and never read the replies, against a server with a 128 MiB memory limit
+- **THEN** the server's resident memory stays below 400 MiB, and another client's requests are still answered
+
+#### Scenario: Stalled connections stay within the documented bound
+
+- **WHEN** 8 connections at the default limits each send a refused write as large as the frame limit allows and 4 reads of a 1 MiB value, and never read
+- **THEN** the server's peak resident memory grows by less than the documented worst case per connection
+
+#### Scenario: A subscriber that never reads gets a reset instead of growing
+
+- **WHEN** a subscriber stops reading while another client writes 3,000 keys of 60 KB each to a server with a 64 MiB memory limit
+- **THEN** the server's resident memory stays below 150 MiB and its reset counter rises
+
+#### Scenario: Connections beyond the limit are refused
+
+- **WHEN** `--max-connections` connections are open and one more connects
+- **THEN** that one receives a `TOO_MANY_CONNECTIONS` error and is closed, the open ones keep working, and `perfcache_connections_refused_total` rises
+
+#### Scenario: A connection that never sends HELLO is closed
+
+- **WHEN** a client connects and sends nothing
+- **THEN** the server closes the connection after the handshake timeout
+
+### Requirement: Accept errors back off
+
+The server SHALL back off after failing to accept a connection and SHALL limit
+how often it logs such failures.
+
+#### Scenario: The file descriptor limit does not spin the server
+
+- **WHEN** the server runs with a file descriptor limit of 40 and 64 idle clients connect for 3 s
+- **THEN** it uses under 0.5 s of CPU time, logs fewer than 20 accept errors, and accepts new connections once the clients leave
+
+### Requirement: Seeded key hashing
+
+The server SHALL place keys with a hash seeded at random on every start.
+
+#### Scenario: Placement differs between starts
+
+- **WHEN** two stores are created
+- **THEN** the same keys hash differently in each, and keys still spread across shards
+
+### Requirement: Frames a client must not send are refused from their header
+
+The server SHALL refuse any frame other than `HELLO` before the handshake,
+including unknown opcodes, and a frame only servers send after it, as soon as
+its 10-byte header arrives, without waiting for or decoding the rest, and SHALL
+close the connection.
+
+#### Scenario: Server-only and early frames are refused from their header
+
+- **WHEN** one client sends, after its handshake, only the 10-byte header of an 8 MiB `REPLY` frame, and two others send, before their handshake, only the header of an 8 MiB `SET` and of an 8 MiB frame with an unknown opcode
+- **THEN** the first receives `BAD_REQUEST` and the others `HANDSHAKE_REQUIRED` within a second, each connection is closed, and other clients keep working
+
+#### Scenario: An oversized write with invalid flags closes the connection
+
+- **WHEN** a client sends a `SET` over the value limit with flags 1
+- **THEN** it receives `BAD_REQUEST` and the connection is closed
+
+### Requirement: Large replies are written in place
+
+The server SHALL write a large reply from its own allocation rather than copying
+it into the write buffer.
+
+#### Scenario: Large replies after small ones are not held twice
+
+- **WHEN** 4 connections each pipeline a `PING` and two reads of a 32 MiB value, and never read
+- **THEN** the server's peak resident memory grows by less than 48 MiB per connection
