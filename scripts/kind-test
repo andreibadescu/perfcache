@@ -57,12 +57,14 @@ for ns in chart plain; do
     security=$(kubectl --namespace "$ns" get pod "$pod" -o jsonpath='{.spec.securityContext.runAsUser} {.spec.containers[0].securityContext.readOnlyRootFilesystem} {.spec.containers[0].securityContext.capabilities.drop[0]} {.spec.automountServiceAccountToken}')
     [ "$security" = '65532 true ALL false' ] || fail "security context in $ns: $security"
     echo "pod $pod: runAsUser, readOnlyRootFilesystem, drop, token = $security"
-    cli "$ns" ping --server perfcache:7470
-    cli "$ns" set greeting "hello from $ns" --server perfcache:7470
-    got=$(cli "$ns" get greeting --server perfcache:7470)
+    # A new pod's address reaches the network policy a moment after it starts,
+    # so the first connection may need a retry: allow 10 s.
+    cli "$ns" ping --server perfcache:7470 --timeout 10s
+    cli "$ns" set greeting "hello from $ns" --server perfcache:7470 --timeout 10s
+    got=$(cli "$ns" get greeting --server perfcache:7470 --timeout 10s)
     [ "$got" = "hello from $ns" ] || fail "get in $ns returned '$got'"
     echo "get: $got"
-    cli "$ns" stats --http perfcache:7471 | grep -E '^perfcache_requests_total\{op="(get|set)"\} [1-9]' ||
+    cli "$ns" stats --http perfcache:7471 --timeout 10s | grep -E '^perfcache_requests_total\{op="(get|set)"\} [1-9]' ||
         fail "stats in $ns"
 done
 
@@ -72,7 +74,7 @@ if cli other ping --server perfcache.chart:7470 --timeout 3s; then
     fail 'the NetworkPolicy let a client from another namespace in'
 fi
 echo 'client port: refused from namespace other, as intended'
-cli other stats --http perfcache.chart:7471 | grep -q '^perfcache_entries' || fail 'HTTP port from namespace other'
+cli other stats --http perfcache.chart:7471 --timeout 10s | grep -q '^perfcache_entries' || fail 'HTTP port from namespace other'
 echo 'HTTP port: reachable from namespace other'
 
 step "delete the pod and watch it drain"
@@ -85,5 +87,5 @@ wait "$logs" || true
 echo "deleted after $(( $(date +%s) - started )) s"
 grep '"message":"all connections drained, exiting"' "$out/drain.log" || fail "no drain in the log: $(tail -3 "$out/drain.log")"
 kubectl --namespace chart rollout status deployment/perfcache --timeout 180s
-cli chart ping --server perfcache:7470
+cli chart ping --server perfcache:7470 --timeout 10s
 echo 'kind test passed'
