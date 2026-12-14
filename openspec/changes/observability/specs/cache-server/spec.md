@@ -17,3 +17,8 @@ an unknown format.
 
 - **WHEN** the server starts with `--log-format yaml`
 - **THEN** it exits 2 and names the setting `log-format`
+
+#### Scenario: Startup errors follow the log format
+
+- **WHEN** the server is started with an invalid setting and `json` given by flag or variable
+- **THEN** it exits 2 and its error is one JSON line with level `error` naming the setting

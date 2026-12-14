@@ -9,11 +9,12 @@ use tokio::signal::unix::{SignalKind, signal};
 /// Runs the server with these settings. Exits 0 after a drain, 1 if it cannot
 /// listen and 2 for an invalid setting.
 pub(crate) fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
-    let config = match Config::from_sources(args, |name| std::env::var(name).ok()) {
-        Ok(Some(config)) => {
-            perfcache_server::log::set_format(config.log_format);
-            config
-        }
+    let args: Vec<String> = args.into_iter().collect();
+    let env = |name: &str| std::env::var(name).ok();
+    // Set before the other settings are checked, so their errors are in that format.
+    perfcache_server::log::set_format(Config::requested_log_format(&args, env));
+    let config = match Config::from_sources(args, env) {
+        Ok(Some(config)) => config,
         Ok(None) => {
             print!("{}", Config::usage());
             return ExitCode::SUCCESS;

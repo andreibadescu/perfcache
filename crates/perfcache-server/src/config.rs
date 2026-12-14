@@ -175,6 +175,29 @@ impl Config {
         Ok(Some(config))
     }
 
+    /// Returns the log format asked for by `--log-format` or its variable, valid or
+    /// not yet, so that errors in the other settings are logged in that format.
+    #[must_use]
+    pub fn requested_log_format(
+        args: &[String],
+        env: impl Fn(&str) -> Option<String>,
+    ) -> LogFormat {
+        let mut value = env("PERFCACHE_LOG_FORMAT");
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if let Some(given) = arg.strip_prefix("--log-format=") {
+                value = Some(given.to_owned());
+            } else if arg == "--log-format" {
+                value = args.next().cloned();
+            }
+        }
+        if value.as_deref() == Some("json") {
+            LogFormat::Json
+        } else {
+            LogFormat::Text
+        }
+    }
+
     /// Returns the `--help` text.
     #[must_use]
     pub fn usage() -> String {

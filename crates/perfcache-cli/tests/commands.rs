@@ -292,16 +292,26 @@ fn every_metric_is_documented() {
     let (_, body) = running
         .runtime
         .block_on(common::http_get(running.server.http_addr(), "/metrics"));
+    // Each metric's table row names it with the type the server declares.
+    let types: Vec<(&str, &str)> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("# TYPE "))
+        .filter_map(|rest| rest.split_once(' '))
+        .collect();
     let names: std::collections::BTreeSet<&str> = body
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
         .map(|line| line.split(['{', ' ']).next().unwrap())
         .collect();
-    assert!(names.len() > 10, "{names:?}");
-    for name in names {
+    assert!(
+        names.len() > 10 && names.len() == types.len(),
+        "{names:?} {types:?}"
+    );
+    for (name, kind) in types {
+        let row = format!("| `{name}` | {kind} |");
         assert!(
-            page.contains(&format!("`{name}`")),
-            "{name} is not on the Observability page"
+            page.contains(&row),
+            "no row {row:?} on the Observability page"
         );
     }
 }

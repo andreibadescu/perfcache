@@ -1,8 +1,8 @@
 # Design: parseable logs and an observability page
 
-- **Format.** One process-wide setting, read once at start from the server's
-  configuration, stored in a `OnceLock` that `log` reads; lines written before it
-  is set use text. Text keeps today's `<unix seconds.millis> <level> <message>`.
+- **Format.** One process-wide setting in a `OnceLock` that `log` reads. The
+  command reads `--log-format` or its variable before checking the other
+  settings, so an invalid setting is already reported in the chosen format. Text keeps today's `<unix seconds.millis> <level> <message>`.
   JSON writes `{"time":"2026-12-14T17:05:09.123Z","level":"warn","message":"..."}`
   with the message escaped by hand (quotes, backslashes and control characters as
   `\uXXXX`), so the server takes no new dependency. The UTC date comes from the

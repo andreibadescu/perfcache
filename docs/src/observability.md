@@ -20,12 +20,12 @@ no Loki, Elasticsearch or OpenTelemetry support of its own.
 | `perfcache_version_refusals_total` | counter | Handshakes refused for an unsupported protocol version |
 | `perfcache_invalidations_sent_total` | counter | Invalidations written to clients |
 | `perfcache_resets_sent_total` | counter | Resets sent to subscribers too slow to read their invalidations |
-| `perfcache_draining` | gauge | 1 while shutting down after SIGTERM |
+| `perfcache_draining` | gauge | 1 while shutting down after SIGTERM or SIGINT |
 | `perfcache_memory_bytes` | gauge | Accounted bytes of entries, tables and eviction bookkeeping |
 | `perfcache_memory_limit_bytes` | gauge | `--memory-limit` |
 | `perfcache_entries` | gauge | Stored entries |
 | `perfcache_evictions_total` | counter | Entries evicted to stay under the memory limit |
-| `perfcache_admission_rejections_total` | counter | Writes the eviction policy refused because the new key was rarer than the one it would replace |
+| `perfcache_admission_rejections_total` | counter | Writes the eviction policy refused: the new key was rarer than the one it would replace, or the entry was larger than a shard can hold |
 
 The hit ratio is `rate(perfcache_get_hits_total[5m]) /
 rate(perfcache_requests_total{op="get"}[5m])`. Evictions and admission
@@ -36,9 +36,8 @@ and clear their L1), `perfcache_connections_refused_total` rising (raise
 (a client speaks the protocol wrongly, or something that is not a perfcache
 client is connecting).
 
-The two-tier client counts L1 and L2 hits and misses, loader calls,
-invalidations, resets and reconnects; `Client::metrics` returns them for your
-application to export with its own metrics.
+The two-tier client keeps its own counters, which your application exports
+with its other metrics; see [Two-tier client](client.md).
 
 A scrape configuration:
 
@@ -51,23 +50,26 @@ scrape_configs:
 
 ## Logs
 
-The server logs a handful of events: start, refused or misbehaving clients,
-accept failures (at most one line a second) and the drain at shutdown. Text is
-the default:
+The server logs a handful of events: invalid settings and other startup errors,
+start, refused or misbehaving clients, accept failures (at most one line a second
+per listener) and the drain at shutdown, at the levels `error`, `warn`, `info`
+and `debug`. Text is the default:
 
 ```text
 1797268509.123 info listening on 0.0.0.0:7470, health and metrics on 0.0.0.0:7471
 ```
 
 `--log-format json` (`PERFCACHE_LOG_FORMAT=json`) writes one JSON object per
-line with the same message, which collectors parse without patterns:
+line with the same message, which collectors parse without patterns. It applies
+from the first line, so an invalid setting is reported in JSON too:
 
 ```json
 {"time":"2026-12-14T17:15:09.123Z","level":"info","message":"listening on 0.0.0.0:7470, health and metrics on 0.0.0.0:7471"}
 ```
 
 In Kubernetes the container runtime keeps standard error, and any log agent on
-the nodes ships it. Three examples, to adapt to your cluster:
+the nodes ships it. Three examples, checked with Grafana Alloy 1.23, Fluent Bit
+5.2 and OpenTelemetry Collector Contrib 0.167, to adapt to your cluster:
 
 **Loki, with Grafana Alloy.** Keep the perfcache pods, parse the JSON and index
 the level:
@@ -100,12 +102,25 @@ loki.process "perfcache" {
   }
   forward_to = [loki.write.default.receiver]
 }
+
+loki.write "default" {
+  endpoint {
+    url = "https://loki.example.com/loki/api/v1/push"
+  }
+}
 ```
 
 **Elasticsearch, with Fluent Bit.** Read the container log files, unwrap the
-runtime's format, parse the JSON and index it:
+runtime's format, parse the JSON with perfcache's time as the record's time, and
+index it. Elasticsearch 8 and later need `suppress_type_name`:
 
 ```yaml
+parsers:
+  - name: perfcache_json
+    format: json
+    time_key: time
+    time_format: "%Y-%m-%dT%H:%M:%S.%L%z"
+
 pipeline:
   inputs:
     - name: tail
@@ -115,7 +130,7 @@ pipeline:
     - name: parser
       match: "*"
       key_name: log
-      parser: json
+      parser: perfcache_json
       reserve_data: on
   outputs:
     - name: es
@@ -123,11 +138,12 @@ pipeline:
       host: elasticsearch.example.com
       port: 9200
       logstash_format: on
+      suppress_type_name: on
 ```
 
 **Any backend, with the OpenTelemetry Collector.** Its Prometheus receiver scrapes
-`/metrics` and its file log receiver reads the container logs, and both go out
-over OTLP:
+`/metrics` and its file log receiver reads the container logs, adding the pod,
+namespace and container from each file's path, and both go out over OTLP:
 
 ```yaml
 receivers:
@@ -137,24 +153,25 @@ receivers:
         - job_name: perfcache
           static_configs:
             - targets: ["perfcache.example.com:7471"]
-  filelog:
+  file_log:
     include: [/var/log/pods/*/perfcache/*.log]
+    include_file_path: true
     operators:
       - type: container
       - type: json_parser
         severity:
           parse_from: attributes.level
 exporters:
-  otlphttp:
+  otlp_http:
     endpoint: https://otel.example.com
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      exporters: [otlphttp]
+      exporters: [otlp_http]
     logs:
-      receivers: [filelog]
-      exporters: [otlphttp]
+      receivers: [file_log]
+      exporters: [otlp_http]
 ```
 
 perfcache has no OpenTelemetry SDK on purpose. The SDK and its exporters would

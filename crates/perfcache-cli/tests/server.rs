@@ -761,7 +761,8 @@ fn json_log_lines_parse() {
     process.signal("TERM");
     assert!(process.child.wait().unwrap().success());
     let mut lines = vec![process.first_line.clone()];
-    lines.extend(process.drain_log());
+    // The channel closes once the reader thread has forwarded every line.
+    lines.extend(process.log.iter());
     let mut messages = Vec::new();
     for line in &lines {
         let record: serde_json::Value =
@@ -807,4 +808,31 @@ fn unknown_log_format_exits_2() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("invalid setting log-format"), "{stderr}");
     assert!(stderr.contains("text or json"), "{stderr}");
+}
+
+#[test]
+fn startup_errors_follow_the_log_format() {
+    for (args, env) in [
+        (&["server", "--shards", "3"][..], Some("json")),
+        (&["server", "--log-format=json", "--shards", "3"][..], None),
+    ] {
+        let mut command = Command::new(BIN);
+        command.args(args).env_remove("PERFCACHE_LOG_FORMAT");
+        if let Some(format) = env {
+            command.env("PERFCACHE_LOG_FORMAT", format);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let record: serde_json::Value =
+            serde_json::from_str(stderr.trim()).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(record["level"], "error", "{stderr}");
+        assert!(
+            record["message"]
+                .as_str()
+                .unwrap()
+                .contains("invalid setting shards"),
+            "{stderr}"
+        );
+    }
 }

@@ -22,9 +22,7 @@ invalid value exits with status 2 naming the setting:
 | `--log-format` | `PERFCACHE_LOG_FORMAT` | `text` (or `json`, see [Observability](observability.md)) |
 
 The HTTP port serves `/healthz`, `/readyz` (503 while draining) and `/metrics` in
-the Prometheus text format: connections and refused connections, requests by
-operation, hits, accounted memory against the limit, evictions, refused writes,
-invalidations, resets and bad frames.
+the Prometheus text format; [Observability](observability.md) lists every metric.
 `--memory-limit` bounds what the server really allocates for its entries, hash
 tables and eviction bookkeeping, and the accounted memory metric reports that
 total; allocator overhead on keys and values is not counted.
