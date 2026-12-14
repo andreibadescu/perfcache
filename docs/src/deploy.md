@@ -38,8 +38,9 @@ helm install perfcache deploy/helm/perfcache --namespace cache --create-namespac
 It creates a Deployment with one replica and the `Recreate` strategy, a Service
 for both ports, and a NetworkPolicy. The pod runs as a non-root user with a
 read-only root filesystem, no capabilities, the runtime's seccomp profile and no
-service account token. Readiness is `/readyz`, so a draining pod leaves the
-Service at once, and the grace period (30 s) exceeds the drain timeout (20 s).
+service account token. Kubernetes takes a terminating pod out of the Service at
+once, `/readyz` reports a draining server as not ready, and the grace period
+(30 s) exceeds the drain timeout (20 s).
 
 | Value | Default | Meaning |
 | --- | --- | --- |

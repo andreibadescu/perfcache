@@ -1,8 +1,9 @@
 {{- $drain := .Values.server.drainTimeout | toString }}
-{{- $seconds := 0 }}
-{{- if regexMatch "^[0-9]+s$" $drain }}{{ $seconds = trimSuffix "s" $drain | atoi }}{{ end }}
-{{- if regexMatch "^[0-9]+m$" $drain }}{{ $seconds = mul (trimSuffix "m" $drain | atoi) 60 }}{{ end }}
-{{- if ge (int $seconds) (int .Values.terminationGracePeriodSeconds) }}
+{{- $ms := 0 }}
+{{- if regexMatch "^[0-9]+ms$" $drain }}{{ $ms = trimSuffix "ms" $drain | atoi }}{{ end }}
+{{- if regexMatch "^[0-9]+s$" $drain }}{{ $ms = mul (trimSuffix "s" $drain | atoi) 1000 }}{{ end }}
+{{- if regexMatch "^[0-9]+m$" $drain }}{{ $ms = mul (trimSuffix "m" $drain | atoi) 60000 }}{{ end }}
+{{- if ge (int $ms) (mul (int .Values.terminationGracePeriodSeconds) 1000) }}
 {{- fail (printf "server.drainTimeout (%s) must be below terminationGracePeriodSeconds (%v), or Kubernetes kills the server mid-drain" $drain .Values.terminationGracePeriodSeconds) }}
 {{- end }}
 apiVersion: apps/v1
