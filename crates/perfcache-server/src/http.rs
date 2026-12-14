@@ -6,16 +6,30 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::log::{Throttle, log, suppressed};
 use crate::server::State;
 
 const MAX_REQUEST: usize = 8 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// Wait after a failed accept, so running out of file descriptors does not spin.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// Answers HTTP requests until the task is dropped.
 pub(crate) async fn serve(listener: TcpListener, state: Arc<State>) {
+    let mut errors = Throttle::default();
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            continue;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                if let Some(held) = errors.allow() {
+                    log(
+                        "warn",
+                        &format!("HTTP accept failed: {e}{}", suppressed(held)),
+                    );
+                }
+                tokio::time::sleep(ACCEPT_BACKOFF).await;
+                continue;
+            }
         };
         let state = state.clone();
         tokio::spawn(async move {

@@ -74,8 +74,10 @@ The trace's ceiling is 81.43%: no cache can do better.
 - **Stampede:** perfcache called the data source once per application instance,
   4 times per expiry. Plain cache-aside called it once per reader, 1,000 times.
 - **Hit rate per MB:** perfcache beats Redis and Valkey at 512 MiB, 75.50% against
-  74.81%, and trails them at 1 GiB, 78.76% against 79.90%, while its limit bounds
-  what it really allocates. Its eviction policy keeps the right keys, but each
+  74.81%, and trails them at 1 GiB, 78.76% against 79.90%. Its limit counts its
+  entries, tables and eviction bookkeeping as allocated, but not the allocator's
+  own overhead, which Redis's `used_memory` includes, so perfcache gets a few
+  percent more real memory for the same limit. Its eviction policy keeps the right keys, but each
   entry carries more bookkeeping than in Redis, and the L1 caches repeat the
   hottest keys. Dragonfly refused about 1.6 million writes at 512 MiB rather than
   evict, which acts like admission control, and reached the best hit rate at both

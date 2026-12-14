@@ -9,8 +9,8 @@ shards, here 32 on 6 CPUs):
 
 ```text
 1000 callers got a value from 1 load
-hit Some("profile of user:42") in 2.833µs
-1 entry, 25045 of 67108864 bytes used
+hit Some("profile of user:42") in 1.708µs
+1 entry, 90581 of 67108864 bytes used
 ```
 
 - **Capacity is in bytes.** It bounds what the cache really uses: every entry's

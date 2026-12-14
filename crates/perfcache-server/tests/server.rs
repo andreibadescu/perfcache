@@ -263,3 +263,27 @@ async fn memory_limit_triggers_eviction() {
     assert!(evictions > 0);
     assert!(accounted <= limit && accounted > limit / 2);
 }
+
+#[tokio::test]
+async fn a_connection_that_never_sends_hello_is_closed() {
+    let server = Server::start(perfcache_server::Config {
+        handshake_timeout: std::time::Duration::from_millis(200),
+        ..config()
+    })
+    .await
+    .unwrap();
+    let mut silent = Raw::connect(server.addr()).await;
+    let started = std::time::Instant::now();
+    assert!(
+        silent.recv().await.is_none(),
+        "the server closes the connection"
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= std::time::Duration::from_millis(150)
+            && waited < std::time::Duration::from_secs(3),
+        "closed after {waited:?}"
+    );
+    let mut client = Raw::ready(server.addr(), false).await;
+    assert_eq!(reply(client.call(2, &Frame::Ping).await).status, Status::Ok);
+}

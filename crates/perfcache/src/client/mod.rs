@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use perfcache_core::protocol::{Frame, Reply, Status};
+use perfcache_core::protocol::{ErrorCode, Frame, Reply, Status};
 use tokio::sync::watch;
 
 use crate::cache::{Cache, Loaded};
@@ -27,7 +27,8 @@ pub struct ClientConfig {
     /// L1 time to live, and the L2 TTL for values written by `get_or_load`.
     /// `None` keeps entries until evicted or invalidated.
     pub time_to_live: Option<Duration>,
-    /// When `get_or_load` refreshes L1 entries in the background. `None` never does.
+    /// When `get_or_load` refreshes an entry in the background: it calls the loader
+    /// and writes the value to L2, which updates the other clients. `None` never does.
     pub refresh_after: Option<Duration>,
     /// Limit for connecting and for each request.
     pub request_timeout: Duration,
@@ -213,8 +214,10 @@ impl Client {
     /// Returns the key's value from L1, else L2, else the loader.
     ///
     /// One loader runs per key at a time in this client. A value from the loader is
-    /// written to L2 and cached. When L2 is unreachable the loader still runs, its
-    /// value is cached in L1 only, and no L2 error reaches the caller.
+    /// written to L2 and cached. When L2 is unreachable, or refuses a value larger
+    /// than it accepts, the loader still runs, its value is cached in L1 only, and
+    /// no L2 error reaches the caller. After `refresh_after`, a read returns the
+    /// current value at once and one background refresh calls the loader.
     ///
     /// # Errors
     ///
@@ -232,13 +235,16 @@ impl Client {
     {
         self.inner.metrics.lookups.fetch_add(1, Ordering::Relaxed);
         let client = self.clone();
-        let load = move |key: Arc<[u8]>| async move {
-            client.load_through(key, load).await.map(Loaded::Skip)
+        let load = move |key: Arc<[u8]>, refresh: bool| async move {
+            client
+                .load_through(key, load, refresh)
+                .await
+                .map(Loaded::Skip)
         };
         Ok(self
             .inner
             .l1
-            .get_or_load_with(Arc::from(key), load)
+            .load_or_refresh(Arc::from(key), load)
             .await?
             .value)
     }
@@ -348,10 +354,13 @@ impl Client {
         }
     }
 
+    /// Loads a missing key from L2, else the loader. A refresh skips L2, which
+    /// holds the same stale value, and writes the loader's value there instead.
     async fn load_through<F, Fut, T, E>(
         &self,
         key: Arc<[u8]>,
         load: F,
+        refresh: bool,
     ) -> Result<Versioned, LoadError>
     where
         F: FnOnce(Arc<[u8]>) -> Fut,
@@ -360,9 +369,11 @@ impl Client {
         E: Into<Box<dyn Error + Send + Sync>>,
     {
         let inner = &self.inner;
-        inner.metrics.l1_misses.fetch_add(1, Ordering::Relaxed);
-        if let Ok(Some(found)) = self.fetch(key.clone()).await {
-            return Ok(found);
+        if !refresh {
+            inner.metrics.l1_misses.fetch_add(1, Ordering::Relaxed);
+            if let Ok(Some(found)) = self.fetch(key.clone()).await {
+                return Ok(found);
+            }
         }
         // Registered before the loader runs, so an invalidation during it is seen.
         let registration = Registration::begin(&inner.coherence, &inner.l1, &key);
@@ -391,6 +402,19 @@ impl Client {
         ttl: Option<Duration>,
     ) -> Result<u64, ClientError> {
         let inner = &self.inner;
+        // A frame over the server's limit would close the connection, so refuse here.
+        if let Some(max) = inner.link.max_value()
+            && value.len() > max as usize
+        {
+            inner.metrics.l2_errors.fetch_add(1, Ordering::Relaxed);
+            return Err(ClientError::Server {
+                code: ErrorCode::VALUE_TOO_LARGE.0,
+                message: format!(
+                    "value of {} bytes exceeds the maximum of {max}",
+                    value.len()
+                ),
+            });
+        }
         let ttl_ms = ttl.map_or(0, |ttl| {
             u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1)
         });

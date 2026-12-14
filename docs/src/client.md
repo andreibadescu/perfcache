@@ -38,6 +38,12 @@ When something goes wrong:
 | L2 stops answering but the socket stays open | A `PING` heartbeat (every second by default) gets no reply, so the client drops the connection and treats it as unreachable |
 | L2 comes back, or restarts empty | Reconnects with backoff from 50 ms to 2 s with jitter, clears its whole L1 and counts the reconnect |
 | L2 becomes reachable for the first time after the client started during an outage | Clears what it loaded meanwhile, because invalidations sent before it connected never reached it |
+| A value is larger than the server accepts | `set` returns `ClientError::Server` with the value-too-large code without sending it; `get_or_load` caches the loaded value in L1 only |
+| A key is deleted, even one L2 no longer holds | The server invalidates every other client's copy |
+
+With `refresh_after`, a read of a stale entry returns it at once and starts one
+background refresh. The refresh calls the loader and writes the value to L2,
+whose invalidation updates every other client.
 
 The worst-case staleness is the TTL, so choose `time_to_live` with that in mind.
 `Client::metrics` returns L1 and L2 hits and misses, loader calls, invalidations,

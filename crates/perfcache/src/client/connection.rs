@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use perfcache_core::protocol::{self, DEFAULT_MAX_FRAME, Frame, PROTOCOL_VERSION};
+use perfcache_core::protocol::{self, DEFAULT_MAX_FRAME, Frame, PROTOCOL_VERSION, Welcome};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -24,6 +24,8 @@ pub(crate) struct Conn {
     frames: mpsc::UnboundedSender<Vec<u8>>,
     pending: Mutex<HashMap<u32, oneshot::Sender<Frame>>>,
     next_id: AtomicU32,
+    /// The largest value the server accepts, from its welcome.
+    max_value: u32,
 }
 
 /// The current connection, if any.
@@ -79,6 +81,15 @@ impl Link {
         }
     }
 
+    /// The largest value the connected server accepts, if connected.
+    pub(crate) fn max_value(&self) -> Option<u32> {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|conn| conn.max_value)
+    }
+
     fn set(&self, conn: Option<Arc<Conn>>) {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = conn;
     }
@@ -98,7 +109,7 @@ pub(crate) async fn supervise(
             _ = stop.wait_for(|stop| *stop) => return,
         };
         match established {
-            Ok((stream, leftover)) => {
+            Ok((stream, leftover, welcome)) => {
                 failures = 0;
                 let Some(inner) = weak.upgrade() else { return };
                 // Invalidations may have been missed while disconnected, including
@@ -113,13 +124,14 @@ pub(crate) async fn supervise(
                     frames,
                     pending: Mutex::new(HashMap::new()),
                     next_id: AtomicU32::new(1),
+                    max_value: welcome.max_value,
                 });
                 inner.link.set(Some(conn.clone()));
                 inner.connected.send_replace(true);
                 drop(inner);
                 let (reader, writer) = stream.into_split();
                 tokio::select! {
-                    () = read_loop(reader, leftover, &weak, &conn) => {}
+                    () = read_loop(reader, leftover, welcome.max_frame, &weak, &conn) => {}
                     () = write_loop(writer, outgoing) => {}
                     () = heartbeat(&weak, &config) => {}
                     _ = stop.wait_for(|stop| *stop) => return,
@@ -172,7 +184,7 @@ async fn heartbeat(weak: &Weak<Inner>, config: &ClientConfig) {
     }
 }
 
-async fn establish(config: &ClientConfig) -> Result<(TcpStream, Vec<u8>), ClientError> {
+async fn establish(config: &ClientConfig) -> Result<(TcpStream, Vec<u8>, Welcome), ClientError> {
     let attempt = async {
         let mut stream = TcpStream::connect(&config.server)
             .await
@@ -200,7 +212,7 @@ async fn establish(config: &ClientConfig) -> Result<(TcpStream, Vec<u8>), Client
                 Ok(Some(decoded)) => {
                     buffer.drain(..decoded.len);
                     return match decoded.frame {
-                        Frame::Welcome(_) => Ok((stream, buffer)),
+                        Frame::Welcome(welcome) => Ok((stream, buffer, welcome)),
                         Frame::Error { code, message } => Err(ClientError::Server {
                             code: code.0,
                             message,
@@ -228,16 +240,18 @@ async fn establish(config: &ClientConfig) -> Result<(TcpStream, Vec<u8>), Client
         .map_err(|_| ClientError::Timeout)?
 }
 
+/// Reads replies and pushes, up to the frame limit the server announced.
 async fn read_loop(
     mut reader: OwnedReadHalf,
     mut buffer: Vec<u8>,
+    max_frame: u32,
     weak: &Weak<Inner>,
     conn: &Conn,
 ) {
     loop {
         let mut start = 0;
         loop {
-            match protocol::decode(&buffer[start..], DEFAULT_MAX_FRAME) {
+            match protocol::decode(&buffer[start..], max_frame) {
                 Ok(Some(decoded)) => {
                     start += decoded.len;
                     let Some(inner) = weak.upgrade() else { return };

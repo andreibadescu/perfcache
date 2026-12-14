@@ -15,6 +15,13 @@ pub fn key_hash(key: &[u8]) -> u64 {
     XxHash3_64::oneshot(key)
 }
 
+/// Returns the 64-bit xxh3 hash of a key with a seed, for placement that clients
+/// cannot predict.
+#[must_use]
+pub fn seeded_key_hash(seed: u64, key: &[u8]) -> u64 {
+    XxHash3_64::oneshot_with_seed(seed, key)
+}
+
 /// Returns the key's slot, from 0 to `SLOTS - 1`.
 #[must_use]
 pub fn slot(key: &[u8]) -> u16 {

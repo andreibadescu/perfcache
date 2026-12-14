@@ -292,6 +292,21 @@ where
         Fut: Future<Output = Result<Loaded<V>, E>> + Send + 'static,
         E: Into<Box<dyn Error + Send + Sync>> + 'static,
     {
+        self.load_or_refresh(key, move |key, _refresh| load(key))
+            .await
+    }
+
+    /// [`Cache::get_or_load_with`] for a loader told whether it refreshes a stale
+    /// entry (`true`) or loads a missing one (`false`).
+    pub(crate) async fn load_or_refresh<F, Fut, E>(&self, key: K, load: F) -> Result<V, LoadError>
+    where
+        K: Clone + Send + Sync + 'static,
+        V: Send + Sync + 'static,
+        S: Send + Sync + 'static,
+        F: FnOnce(K, bool) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Loaded<V>, E>> + Send + 'static,
+        E: Into<Box<dyn Error + Send + Sync>> + 'static,
+    {
         let hash = self.hash(&key);
         let mut load = Some(load);
         loop {
@@ -299,7 +314,7 @@ where
                 Lookup::Fresh(value) => return Ok(value),
                 Lookup::Stale(value) => {
                     if let Some(load) = load.take() {
-                        self.refresh_in_background(hash, &key, load);
+                        self.refresh_in_background(hash, &key, move |key| load(key, true));
                     }
                     return Ok(value);
                 }
@@ -324,7 +339,7 @@ where
                     let Some(load) = load.take() else {
                         unreachable!()
                     };
-                    return leader.run(key, load).await;
+                    return leader.run(key, move |key| load(key, false)).await;
                 }
             }
         }

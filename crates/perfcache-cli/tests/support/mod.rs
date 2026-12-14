@@ -95,14 +95,25 @@ pub(crate) struct Process {
 
 impl Process {
     pub(crate) fn start(args: &[&str]) -> Self {
-        let mut child = Command::new(BIN)
-            .args([
-                "server",
-                "--listen",
-                "127.0.0.1:0",
-                "--http-listen",
-                "127.0.0.1:0",
-            ])
+        let mut command = Command::new(BIN);
+        command.args(["server"]);
+        Self::spawn(command, args)
+    }
+
+    /// Starts the server under `sh` with at most `files` open file descriptors.
+    pub(crate) fn start_with_file_limit(files: u32, args: &[&str]) -> Self {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            &format!("ulimit -n {files} && exec \"$0\" server \"$@\""),
+            BIN,
+        ]);
+        Self::spawn(command, args)
+    }
+
+    fn spawn(mut command: Command, args: &[&str]) -> Self {
+        let mut child = command
+            .args(["--listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0"])
             .args(args)
             .stderr(Stdio::piped())
             .spawn()
@@ -137,6 +148,36 @@ impl Process {
         process.addr = addr;
         process.http_addr = http_addr;
         process
+    }
+
+    /// The process's resident memory in bytes, from `/proc`.
+    pub(crate) fn resident_bytes(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        let kib: u64 = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmRSS:"))
+            .and_then(|v| v.trim().trim_end_matches(" kB").trim().parse().ok())
+            .unwrap();
+        kib * 1024
+    }
+
+    /// The process's user and system CPU time, from `/proc`.
+    pub(crate) fn cpu_time(&self) -> Duration {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.child.id())).unwrap();
+        let fields: Vec<u64> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .map(|f| f.parse().unwrap_or(0))
+            .collect();
+        // utime and stime, in clock ticks of 10 ms on Linux.
+        Duration::from_millis((fields[11] + fields[12]) * 10)
+    }
+
+    /// Log lines received so far.
+    pub(crate) fn drain_log(&self) -> Vec<String> {
+        self.log.try_iter().collect()
     }
 
     /// Waits for a log line containing `text`.

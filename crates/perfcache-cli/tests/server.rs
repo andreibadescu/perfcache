@@ -1,15 +1,19 @@
 //! Scenarios that need `perfcache server` as a process: shutdown, configuration,
-//! health and bad input.
+//! health, bad input and resource limits.
 
 #[path = "../../perfcache-server/tests/common/mod.rs"]
 mod common;
 mod support;
 
+use std::io::Write as _;
+use std::net::TcpStream;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::{Raw, http_get, metric};
-use perfcache_core::protocol::{Decoded, ErrorCode, Frame, Reply, Status, encode};
+use perfcache_core::protocol::{
+    Decoded, ErrorCode, Frame, PROTOCOL_VERSION, Reply, Status, encode,
+};
 use support::{BIN, Process};
 
 fn set(key: &[u8], value: &[u8], ttl_ms: u64) -> Frame {
@@ -26,6 +30,22 @@ fn reply(frame: Frame) -> Reply {
         other => panic!("expected a reply, got {other:?}"),
     }
 }
+
+/// Encodes a `HELLO` followed by `frames`, numbered from 2.
+fn hello_and(wants_invalidations: bool, frames: impl IntoIterator<Item = Frame>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let hello = Frame::Hello {
+        version: PROTOCOL_VERSION,
+        wants_invalidations,
+    };
+    encode(1, &hello, &mut bytes).expect("a valid HELLO");
+    for (id, frame) in (2..).zip(frames) {
+        encode(id, &frame, &mut bytes).expect("a valid frame");
+    }
+    bytes
+}
+
+const MIB: u64 = 1 << 20;
 
 #[test]
 fn sigterm_drains_in_flight_requests() {
@@ -78,10 +98,10 @@ fn sigterm_drains_in_flight_requests() {
     assert!(status.success(), "exit status {status}");
     assert!(elapsed < Duration::from_secs(5), "exited after {elapsed:?}");
     assert!(
-        std::net::TcpStream::connect(addr).is_err(),
+        TcpStream::connect(addr).is_err(),
         "new connections are refused"
     );
-    assert!(std::net::TcpStream::connect(http_addr).is_err());
+    assert!(TcpStream::connect(http_addr).is_err());
     process.expect_log("all connections drained");
 }
 
@@ -308,5 +328,164 @@ fn malformed_frame_closes_only_that_connection() {
             reply(healthy.call(6, &Frame::Get { key: b"k".to_vec() }).await).value,
             b"v"
         );
+    });
+}
+
+#[test]
+fn a_client_that_never_reads_cannot_grow_the_server() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start(&["--memory-limit", "128Mi"]);
+    runtime.block_on(async {
+        let mut setter = Raw::ready(process.addr, false).await;
+        let written = setter
+            .call(2, &set(b"big", &vec![b'v'; 512 << 10], 0))
+            .await;
+        assert_eq!(reply(written).status, Status::Ok);
+    });
+    let before = process.resident_bytes();
+    let reads = (0..1_100).map(|_| Frame::Get {
+        key: b"big".to_vec(),
+    });
+    let requests = hello_and(false, reads);
+    let stalled: Vec<TcpStream> = (0..3)
+        .map(|_| {
+            let mut stream = TcpStream::connect(process.addr).unwrap();
+            stream.write_all(&requests).unwrap();
+            stream
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs(2));
+    let resident = process.resident_bytes();
+    println!(
+        "resident {} MiB before, {} MiB with 3 stalled readers",
+        before / MIB,
+        resident / MIB
+    );
+    assert!(resident < 400 * MIB, "resident {} MiB", resident / MIB);
+    runtime.block_on(async {
+        let mut other = Raw::ready(process.addr, false).await;
+        assert_eq!(reply(other.call(2, &Frame::Ping).await).status, Status::Ok);
+    });
+    drop(stalled);
+}
+
+#[test]
+fn a_subscriber_that_never_reads_gets_a_reset_instead_of_growing() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start(&[
+        "--memory-limit",
+        "64Mi",
+        "--shards",
+        "16",
+        "--max-value-size",
+        "64Ki",
+    ]);
+    let mut subscriber = TcpStream::connect(process.addr).unwrap();
+    subscriber.write_all(&hello_and(true, [])).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    runtime.block_on(async {
+        let mut writer = Raw::ready(process.addr, false).await;
+        let frames = (0..3_000u32).map(|i| {
+            let mut key = format!("{i:06}-").into_bytes();
+            key.resize(60_000, b'k');
+            set(&key, b"x", 0)
+        });
+        let mut stream = Vec::new();
+        for (id, frame) in (2..).zip(frames) {
+            encode(id, &frame, &mut stream).unwrap();
+        }
+        writer.send_bytes(&stream).await;
+        for _ in 0..3_000 {
+            assert!(writer.recv().await.is_some(), "every write is answered");
+        }
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let resident = process.resident_bytes();
+    println!("resident {} MiB with a stalled subscriber", resident / MIB);
+    assert!(resident < 150 * MIB, "resident {} MiB", resident / MIB);
+    let (_, body) = runtime.block_on(http_get(process.http_addr, "/metrics"));
+    assert!(metric(&body, "perfcache_resets_sent_total") >= 1);
+    drop(subscriber);
+}
+
+#[test]
+fn connections_beyond_the_limit_are_refused() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start(&["--max-connections", "4"]);
+    runtime.block_on(async {
+        let mut open = Vec::new();
+        for _ in 0..4 {
+            open.push(Raw::ready(process.addr, false).await);
+        }
+        let mut extra = Raw::connect(process.addr).await;
+        let refused = extra.recv().await.expect("an error frame");
+        assert!(
+            matches!(
+                refused.frame,
+                Frame::Error {
+                    code: ErrorCode::TOO_MANY_CONNECTIONS,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            extra.recv().await.is_none(),
+            "the extra connection is closed"
+        );
+        for (id, client) in (2..).zip(open.iter_mut()) {
+            assert_eq!(
+                reply(client.call(id, &Frame::Ping).await).status,
+                Status::Ok
+            );
+        }
+        let (_, body) = http_get(process.http_addr, "/metrics").await;
+        assert_eq!(metric(&body, "perfcache_connections_refused_total"), 1);
+        drop(open);
+        let started = Instant::now();
+        while metric(
+            &http_get(process.http_addr, "/metrics").await.1,
+            "perfcache_connections",
+        ) > 0
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "connections never closed"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut later = Raw::ready(process.addr, false).await;
+        assert_eq!(reply(later.call(2, &Frame::Ping).await).status, Status::Ok);
+    });
+}
+
+#[test]
+fn the_file_descriptor_limit_does_not_spin_the_server() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start_with_file_limit(40, &[]);
+    let clients: Vec<TcpStream> = (0..64)
+        .filter_map(|_| TcpStream::connect_timeout(&process.addr, Duration::from_secs(1)).ok())
+        .collect();
+    std::thread::sleep(Duration::from_millis(200));
+    process.drain_log();
+    let cpu = process.cpu_time();
+    std::thread::sleep(Duration::from_secs(3));
+    let used = process.cpu_time().saturating_sub(cpu);
+    let errors = process
+        .drain_log()
+        .iter()
+        .filter(|line| line.contains("accept failed"))
+        .count();
+    println!(
+        "{} clients, {used:?} of CPU and {errors} accept errors logged in 3 s",
+        clients.len()
+    );
+    assert!(used < Duration::from_millis(500), "{used:?} of CPU in 3 s");
+    assert!(errors < 20, "{errors} accept errors logged in 3 s");
+    drop(clients);
+    std::thread::sleep(Duration::from_millis(1_500));
+    runtime.block_on(async {
+        let mut later = Raw::ready(process.addr, false).await;
+        assert_eq!(reply(later.call(2, &Frame::Ping).await).status, Status::Ok);
     });
 }

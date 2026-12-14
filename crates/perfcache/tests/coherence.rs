@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use perfcache::{Client, ClientConfig, ClientError};
-use perfcache_core::protocol::{DEFAULT_MAX_FRAME, Frame, Status, decode};
+use perfcache_core::protocol::{DEFAULT_MAX_FRAME, ErrorCode, Frame, Status, decode};
 use perfcache_server::{Config, Server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -431,4 +431,110 @@ async fn cancelled_reads_do_not_block_later_caching() {
         Some(&b"v2"[..]),
         "a fresh read is cached after abandoned ones"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_key_l2_no_longer_holds_invalidates_the_others() {
+    let server = server().await;
+    let a = client(server.addr(), None).await;
+    let b = client(server.addr(), None).await;
+    a.set(b"victim", &b"old"[..], None).await.unwrap();
+    assert_eq!(
+        b.get(b"victim").await.unwrap().as_deref(),
+        Some(&b"old"[..])
+    );
+    assert!(b.cached(b"victim").is_some());
+    // L2 loses the key without telling anyone, as an eviction does.
+    server.state().store.delete(b"victim");
+    assert!(!a.delete(b"victim").await.unwrap(), "L2 no longer held it");
+    eventually("B drops its copy", || b.cached(b"victim").is_none()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_values_round_trip_through_the_client() {
+    let server = Server::start(Config {
+        memory_limit: 1 << 30,
+        max_frame: 64 << 20,
+        max_value_size: 32 << 20,
+        ..server_config("127.0.0.1:0".parse().unwrap())
+    })
+    .await
+    .unwrap();
+    let a = client(server.addr(), None).await;
+    let b = client(server.addr(), None).await;
+    let value: Vec<u8> = (0..10_000_000u32).map(|i| (i % 251) as u8).collect();
+    a.set(b"big", value.clone(), None).await.unwrap();
+    let read = b.get(b"big").await.unwrap().expect("B reads the value");
+    assert!(*read == value[..], "B gets the 10 MB value byte for byte");
+    assert_eq!((a.metrics().reconnects, b.metrics().reconnects), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_oversized_write_is_refused_without_reconnecting() {
+    let server = server().await;
+    let a = client(server.addr(), None).await;
+    a.set(b"kept", &b"v"[..], None).await.unwrap();
+    let error = a
+        .set(b"huge", vec![0u8; 9 << 20], None)
+        .await
+        .expect_err("a 9 MiB value is refused");
+    assert!(
+        matches!(error, ClientError::Server { code, .. } if code == ErrorCode::VALUE_TOO_LARGE.0),
+        "{error:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let metrics = a.metrics();
+    assert_eq!((metrics.reconnects, metrics.connected), (0, true));
+    assert_eq!(
+        a.cached(b"kept").as_deref(),
+        Some(&b"v"[..]),
+        "L1 keeps its entries"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refresh_calls_the_loader_and_updates_other_clients() {
+    let server = server().await;
+    let a = Client::start(ClientConfig {
+        time_to_live: Some(Duration::from_secs(60)),
+        refresh_after: Some(Duration::from_millis(200)),
+        ..ClientConfig::new(server.addr().to_string())
+    });
+    assert!(a.wait_connected(Duration::from_secs(5)).await);
+    let b = client(server.addr(), None).await;
+    let source = Arc::new(std::sync::Mutex::new(b"v1".to_vec()));
+    let loads = Arc::new(AtomicUsize::new(0));
+    let loader = || {
+        let (source, loads) = (source.clone(), loads.clone());
+        move |_key: Arc<[u8]>| async move {
+            loads.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(source.lock().unwrap().clone())
+        }
+    };
+    assert_eq!(&*a.get_or_load(b"profile", loader()).await.unwrap(), b"v1");
+    assert_eq!(
+        b.get(b"profile").await.unwrap().as_deref(),
+        Some(&b"v1"[..])
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    *source.lock().unwrap() = b"v2".to_vec();
+    assert_eq!(
+        &*a.get_or_load(b"profile", loader()).await.unwrap(),
+        b"v1",
+        "a stale read returns at once"
+    );
+    eventually("the background refresh", || {
+        loads.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    eventually("A holds the new value", || {
+        a.cached(b"profile").as_deref() == Some(&b"v2"[..])
+    })
+    .await;
+    eventually("B drops the old value", || b.cached(b"profile").is_none()).await;
+    assert_eq!(
+        b.get(b"profile").await.unwrap().as_deref(),
+        Some(&b"v2"[..])
+    );
+    assert_eq!(loads.load(Ordering::SeqCst), 2, "one load per refresh");
 }

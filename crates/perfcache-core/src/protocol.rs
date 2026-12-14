@@ -140,6 +140,8 @@ impl ErrorCode {
     pub const HANDSHAKE_REQUIRED: Self = Self(4);
     /// The server is shutting down and accepts no new requests.
     pub const SHUTTING_DOWN: Self = Self(5);
+    /// The server has as many connections as it accepts.
+    pub const TOO_MANY_CONNECTIONS: Self = Self(6);
 }
 
 /// Why bytes could not be decoded. The connection should be closed.

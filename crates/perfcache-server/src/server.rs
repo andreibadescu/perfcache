@@ -14,17 +14,23 @@ use perfcache_core::protocol::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::config::Config;
 use crate::http;
-use crate::log::log;
+use crate::log::{Throttle, log, suppressed};
 use crate::metrics::Metrics;
 use crate::store::Store;
 
 /// Encoded replies queued per connection before the reader waits for the writer.
 const REPLY_QUEUE: usize = 1024;
+/// Bytes of invalidation keys queued for one subscriber before it gets a reset.
+const INVALIDATION_BYTES: usize = 1 << 20;
+/// First wait after a failed accept. It doubles up to the maximum.
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
+/// Longest wait after a failed accept.
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 /// Bytes gathered before a write, so a busy connection batches replies.
 const FLUSH_BYTES: usize = 64 * 1024;
 /// Bytes requested from the socket per read.
@@ -89,23 +95,34 @@ enum Push {
     Reset,
 }
 
-/// A connection that asked for invalidations, with a bounded queue.
+/// Reply bytes a connection holds before its reader waits for the writer: at
+/// least 1 MiB, and enough for the largest value.
+#[must_use]
+pub fn reply_budget(config: &Config) -> usize {
+    (config.max_value_size as usize + 64 * 1024).max(1 << 20)
+}
+
+/// A connection that asked for invalidations, with a queue bounded in entries
+/// and in key bytes.
 #[derive(Debug)]
 struct Subscriber {
     queue: mpsc::UnboundedSender<Push>,
     queued: AtomicUsize,
+    queued_bytes: AtomicUsize,
     overflowed: AtomicBool,
     limit: usize,
 }
 
 impl Subscriber {
-    /// Queues an invalidation. Past the limit, queues one reset instead and drops
-    /// invalidations until the writer has sent it.
+    /// Queues an invalidation. Past either limit, queues one reset instead and
+    /// drops invalidations until the writer has sent it.
     fn push(&self, key: &Arc<[u8]>, version: u64, metrics: &Metrics) {
         if self.overflowed.load(Ordering::Acquire) {
             return;
         }
-        if self.queued.load(Ordering::Acquire) >= self.limit {
+        if self.queued.load(Ordering::Acquire) >= self.limit
+            || self.queued_bytes.load(Ordering::Acquire) + key.len() > INVALIDATION_BYTES
+        {
             if !self.overflowed.swap(true, Ordering::AcqRel) {
                 let _ = self.queue.send(Push::Reset);
                 Metrics::inc(&metrics.resets_sent);
@@ -113,6 +130,7 @@ impl Subscriber {
             return;
         }
         self.queued.fetch_add(1, Ordering::AcqRel);
+        self.queued_bytes.fetch_add(key.len(), Ordering::AcqRel);
         let _ = self.queue.send(Push::Invalidate(key.clone(), version));
     }
 }
@@ -209,17 +227,46 @@ async fn serve(
 ) -> bool {
     let mut connections = JoinSet::new();
     let for_connections = shutdown.clone();
+    let limit = state.config.max_connections;
+    let (mut accept_errors, mut refusals) = (Throttle::default(), Throttle::default());
+    let mut backoff = ACCEPT_BACKOFF_MIN;
     loop {
+        let mut pause = None;
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
+                    backoff = ACCEPT_BACKOFF_MIN;
+                    let open = usize::try_from(state.metrics.connections.load(Ordering::Relaxed)).unwrap_or(0);
+                    if open >= limit {
+                        Metrics::inc(&state.metrics.connections_refused);
+                        if let Some(held) = refusals.allow() {
+                            log("warn", &format!("refused {peer}: {limit} connections open{}", suppressed(held)));
+                        }
+                        tokio::spawn(refuse(stream, limit));
+                        continue;
+                    }
+                    state.metrics.connections.fetch_add(1, Ordering::Relaxed);
                     let (state, shutdown) = (state.clone(), for_connections.clone());
                     connections.spawn(connection(stream, peer, state, shutdown));
                 }
-                Err(e) => log("warn", &format!("accept failed: {e}")),
+                Err(e) => {
+                    // Out of file descriptors, accept fails at once until a connection
+                    // closes, so wait rather than spin, and log once a second at most.
+                    if let Some(held) = accept_errors.allow() {
+                        log("warn", &format!("accept failed: {e}{}", suppressed(held)));
+                    }
+                    pause = Some(backoff);
+                    backoff = (backoff * 2).min(ACCEPT_BACKOFF_MAX);
+                }
             },
             Some(_) = connections.join_next() => {}
             _ = shutdown.wait_for(|stop| *stop) => break,
+        }
+        if let Some(pause) = pause {
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                _ = shutdown.wait_for(|stop| *stop) => break,
+            }
         }
     }
     drop(listener);
@@ -247,6 +294,22 @@ async fn serve(
         connections.shutdown().await;
     }
     drained
+}
+
+/// Tells a connection over the limit why it is closed, without waiting long.
+async fn refuse(mut stream: TcpStream, limit: usize) {
+    let refusal = Frame::Error {
+        code: ErrorCode::TOO_MANY_CONNECTIONS,
+        message: format!("the server serves at most {limit} connections"),
+    };
+    let mut bytes = Vec::new();
+    if protocol::encode(0, &refusal, &mut bytes).is_ok() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            stream.write_all(&bytes).await?;
+            stream.shutdown().await
+        })
+        .await;
+    }
 }
 
 async fn sweep(state: Arc<State>) {
@@ -283,8 +346,9 @@ async fn connection(
     state: Arc<State>,
     shutdown: watch::Receiver<bool>,
 ) {
+    // The accept loop counted this connection in the gauge; the registration
+    // takes it off again.
     let id = state.next_connection.fetch_add(1, Ordering::Relaxed);
-    state.metrics.connections.fetch_add(1, Ordering::Relaxed);
     Metrics::inc(&state.metrics.connections_total);
     let _registration = Registration { state: &state, id };
     let _ = stream.set_nodelay(true);
@@ -294,14 +358,18 @@ async fn connection(
     let subscriber = Arc::new(Subscriber {
         queue: push_sender,
         queued: AtomicUsize::new(0),
+        queued_bytes: AtomicUsize::new(0),
         overflowed: AtomicBool::new(false),
         limit: state.config.invalidation_queue,
     });
+    let budget = reply_budget(&state.config);
     let mut connection = Connection {
         id,
         peer,
         state: &state,
         replies,
+        budget: Arc::new(Semaphore::new(budget)),
+        budget_bytes: budget,
         subscriber: subscriber.clone(),
         handshaken: false,
     };
@@ -316,11 +384,17 @@ async fn connection(
     }
 }
 
+/// An encoded reply with the share of the connection's reply budget it holds
+/// until written.
+type Queued = (Vec<u8>, OwnedSemaphorePermit);
+
 struct Connection<'a> {
     id: u64,
     peer: SocketAddr,
     state: &'a State,
-    replies: mpsc::Sender<Vec<u8>>,
+    replies: mpsc::Sender<Queued>,
+    budget: Arc<Semaphore>,
+    budget_bytes: usize,
     subscriber: Arc<Subscriber>,
     handshaken: bool,
 }
@@ -333,6 +407,8 @@ enum Next {
 impl Connection<'_> {
     async fn read_loop(&mut self, mut reader: OwnedReadHalf, mut shutdown: watch::Receiver<bool>) {
         let max_frame = self.state.config.max_frame;
+        let handshake_timeout = self.state.config.handshake_timeout;
+        let handshake_deadline = tokio::time::Instant::now() + handshake_timeout;
         let mut buffer = Vec::with_capacity(READ_CHUNK);
         let mut draining = *shutdown.borrow();
         loop {
@@ -373,6 +449,13 @@ impl Connection<'_> {
                     Ok(_) => {}
                 },
                 _ = shutdown.wait_for(|stop| *stop) => draining = true,
+                () = tokio::time::sleep_until(handshake_deadline), if !self.handshaken => {
+                    log(
+                        "info",
+                        &format!("connection {}: no HELLO within {handshake_timeout:?}, closing", self.peer),
+                    );
+                    return;
+                }
             }
         }
     }
@@ -427,17 +510,18 @@ impl Connection<'_> {
             }
             Frame::Del { key } => {
                 Metrics::inc(&state.metrics.dels);
-                match state.store.delete(&key) {
-                    Some(version) => {
-                        state.broadcast(self.id, &key, version);
-                        Reply {
-                            status: Status::Ok,
-                            version,
-                            ttl_ms: 0,
-                            value: Vec::new(),
-                        }
+                // Other clients may hold copies L2 has evicted, so every delete is sent.
+                let deleted = state.store.delete(&key);
+                state.broadcast(self.id, &key, deleted.version);
+                if deleted.existed {
+                    Reply {
+                        status: Status::Ok,
+                        version: deleted.version,
+                        ttl_ms: 0,
+                        value: Vec::new(),
                     }
-                    None => not_found(),
+                } else {
+                    not_found()
                 }
             }
             Frame::Ping => {
@@ -538,11 +622,20 @@ impl Connection<'_> {
         self.send(request_id, &Frame::Error { code, message }).await
     }
 
+    /// Queues a reply once the reply budget has room for it. A client that stops
+    /// reading stops this connection's reader here, so its requests wait in the
+    /// kernel's socket buffers rather than as replies in memory.
     async fn send(&self, request_id: u32, frame: &Frame) -> Next {
         let mut bytes = Vec::new();
-        if protocol::encode(request_id, frame, &mut bytes).is_err()
-            || self.replies.send(bytes).await.is_err()
-        {
+        if protocol::encode(request_id, frame, &mut bytes).is_err() {
+            return Next::Close;
+        }
+        // A reply larger than the budget takes all of it.
+        let share = u32::try_from(bytes.len().min(self.budget_bytes)).unwrap_or(u32::MAX);
+        let Ok(permit) = self.budget.clone().acquire_many_owned(share).await else {
+            return Next::Close;
+        };
+        if self.replies.send((bytes, permit)).await.is_err() {
             return Next::Close;
         }
         Next::Continue
@@ -577,13 +670,15 @@ fn name(frame: &Frame) -> &'static str {
 /// write. Returns when the reader has finished and every reply is written.
 async fn write_loop(
     mut writer: OwnedWriteHalf,
-    mut replies: mpsc::Receiver<Vec<u8>>,
+    mut replies: mpsc::Receiver<Queued>,
     mut pushes: mpsc::UnboundedReceiver<Push>,
     subscriber: Arc<Subscriber>,
     state: &State,
 ) -> io::Result<()> {
     let max_frame = state.config.max_frame as usize;
     let mut buffer = Vec::with_capacity(FLUSH_BYTES);
+    // Budget shares of the replies in `buffer`, returned once it is written.
+    let mut held = Vec::new();
     let mut invalidations: Vec<(Vec<u8>, u64)> = Vec::new();
     let mut reset_pending = false;
     let mut open = true;
@@ -591,14 +686,20 @@ async fn write_loop(
         tokio::select! {
             biased;
             reply = replies.recv() => match reply {
-                Some(bytes) => buffer.extend_from_slice(&bytes),
+                Some((bytes, permit)) => {
+                    buffer.extend_from_slice(&bytes);
+                    held.push(permit);
+                }
                 None => open = false,
             },
             Some(push) = pushes.recv() => reset_pending |= take_push(push, &subscriber, &mut invalidations, &mut buffer),
         }
         while buffer.len() < FLUSH_BYTES {
             match replies.try_recv() {
-                Ok(bytes) => buffer.extend_from_slice(&bytes),
+                Ok((bytes, permit)) => {
+                    buffer.extend_from_slice(&bytes);
+                    held.push(permit);
+                }
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     open = false;
                     break;
@@ -618,6 +719,7 @@ async fn write_loop(
         if !buffer.is_empty() {
             writer.write_all(&buffer).await?;
             buffer.clear();
+            held.clear();
         }
         if reset_pending {
             // Invalidations stay dropped until the reset has been written, so a
@@ -639,6 +741,9 @@ fn take_push(
     match push {
         Push::Invalidate(key, version) => {
             subscriber.queued.fetch_sub(1, Ordering::AcqRel);
+            subscriber
+                .queued_bytes
+                .fetch_sub(key.len(), Ordering::AcqRel);
             // After an overflow, everything queued before the reset is covered by it.
             if !subscriber.overflowed.load(Ordering::Acquire) {
                 invalidations.push((key.to_vec(), version));

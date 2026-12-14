@@ -1,6 +1,7 @@
 //! The server's entries: lock-sharded tables with W-TinyLFU eviction under a
 //! memory limit, versions from one global counter and TTLs.
 
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -8,7 +9,7 @@ use std::time::Instant;
 use hashbrown::HashTable;
 use perfcache_core::bounded::{self, Bounded, Stored};
 use perfcache_core::policy::NodeId;
-use perfcache_core::slot::{key_hash, slot_of_hash};
+use perfcache_core::slot::{seeded_key_hash, slot_of_hash};
 use perfcache_core::{FrequencySketch, Policy};
 
 /// Milliseconds on the store's clock. 0 in `expires_at` means never.
@@ -98,6 +99,15 @@ pub struct Written {
     pub stored: bool,
 }
 
+/// What a delete did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deleted {
+    /// The delete's version.
+    pub version: u64,
+    /// Whether the key existed.
+    pub existed: bool,
+}
+
 /// The value's reference-count header, allocated with every entry.
 const ARC_HEADER: u64 = 2 * size_of::<usize>() as u64;
 
@@ -122,6 +132,7 @@ pub struct Store {
     rejections: AtomicU64,
     origin: Instant,
     limit: u64,
+    seed: u64,
 }
 
 impl Store {
@@ -141,6 +152,8 @@ impl Store {
             rejections: AtomicU64::new(0),
             origin: Instant::now(),
             limit,
+            // A new random seed per store, so clients cannot choose colliding keys.
+            seed: RandomState::new().hash_one(Instant::now()),
         }
     }
 
@@ -239,13 +252,19 @@ impl Store {
         Written { version, stored }
     }
 
-    /// Deletes a key. Returns the delete's version if the key existed.
-    pub fn delete(&self, key: &[u8]) -> Option<u64> {
+    /// Deletes a key. The delete takes a version whether or not the key existed,
+    /// so clients can drop copies L2 no longer holds.
+    pub fn delete(&self, key: &[u8]) -> Deleted {
         let (hash, mut shard) = self.shard(key);
-        let node = shard.table.find(hash, |e| *e.key == *key)?.node;
         let version = self.version.fetch_add(1, Ordering::Relaxed) + 1;
-        remove(&mut shard, hash, node);
-        Some(version)
+        let node = shard.table.find(hash, |e| *e.key == *key).map(|e| e.node);
+        if let Some(node) = node {
+            remove(&mut shard, hash, node);
+        }
+        Deleted {
+            version,
+            existed: node.is_some(),
+        }
     }
 
     /// Removes expired entries from one shard. Call it for each index in turn.
@@ -314,8 +333,13 @@ impl Store {
         (key.len() + value.len()) as u64 + ARC_HEADER
     }
 
+    /// The hash that places a key in a shard and its table.
+    fn hash(&self, key: &[u8]) -> u64 {
+        seeded_key_hash(self.seed, key)
+    }
+
     fn shard(&self, key: &[u8]) -> (u64, MutexGuard<'_, Shard>) {
-        let hash = key_hash(key);
+        let hash = self.hash(key);
         let index = usize::from(slot_of_hash(hash)) & self.mask;
         (hash, self.lock(index))
     }
@@ -348,6 +372,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn placement_is_seeded_per_store() {
+        let (a, b) = (Store::new(1 << 20, 16), Store::new(1 << 20, 16));
+        let keys: Vec<Vec<u8>> = (0..64).map(|i| format!("key:{i}").into_bytes()).collect();
+        assert!(
+            keys.iter().any(|k| a.hash(k) != b.hash(k)),
+            "two stores place keys alike"
+        );
+        let mut used = [0u32; 16];
+        for i in 0..16_000 {
+            let hash = a.hash(format!("k{i}").as_bytes());
+            used[usize::from(slot_of_hash(hash)) & a.mask] += 1;
+        }
+        assert!(used.iter().all(|&n| n > 700), "uneven shards {used:?}");
+    }
+
+    #[test]
     fn versions_increase_and_values_round_trip() {
         let store = Store::new(1 << 20, 4);
         let first = store.set(b"k", b"v1", 0);
@@ -359,10 +399,11 @@ mod tests {
             (&*found.value, found.version, found.ttl_ms),
             (&b"v2"[..], second.version, 0)
         );
-        let deleted = store.delete(b"k").unwrap();
-        assert!(deleted > second.version);
+        let deleted = store.delete(b"k");
+        assert!(deleted.existed && deleted.version > second.version);
         assert_eq!(store.get(b"k"), None);
-        assert_eq!(store.delete(b"k"), None);
+        let again = store.delete(b"k");
+        assert!(!again.existed && again.version > deleted.version);
     }
 
     #[test]

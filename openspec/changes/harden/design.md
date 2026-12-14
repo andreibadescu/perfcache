@@ -14,15 +14,16 @@
   that would exceed 1 MiB, or the existing count limit, triggers the existing
   reset path instead.
 - **Connections.** Accepting over `--max-connections` writes one
-  `TOO_MANY_CONNECTIONS` error frame (new code 5) without waiting, closes the
+  `TOO_MANY_CONNECTIONS` error frame (new code 6) without waiting, closes the
   socket and counts `perfcache_connections_refused_total`. A connection that has
   not completed the handshake within 10 s is closed. Clients that keep a
   connection open after the handshake are unaffected; the two-tier client
   heartbeats anyway.
 - **Worst case.** Per connection: the read buffer, up to `max_frame` plus 16 KiB
-  while a frame arrives; the reply budget; and 1 MiB of invalidation keys. That
-  is about 11 MiB at the defaults, so the server stays below `memory_limit` plus
-  `max_connections` × (max_frame + reply budget + 1 MiB). An idle connection
+  while a frame arrives; the reply budget; and 1 MiB of queued invalidation keys
+  plus the batch being written, so 2 MiB. That is about 11 MiB at the defaults,
+  so the server stays below `memory_limit` plus `max_connections` × (max_frame +
+  reply budget + 2 MiB). An idle connection
   costs tens of KiB. The docs give the formula and advise sizing the container
   for it.
 - **Accept errors.** The backoff starts at 10 ms and doubles to 1 s, and resets
@@ -41,4 +42,4 @@
   whose invalidation updates the other clients. A miss still reads L2 first.
   The public `Cache` API is unchanged.
 - **Recovery.** No persistent state. The new setting has a default, and older
-  clients treat error code 5 as a server error.
+  clients treat error code 6 as a server error.

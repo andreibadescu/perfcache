@@ -29,6 +29,10 @@ pub struct Config {
     pub invalidation_queue: usize,
     /// Lock shards of the store.
     pub shards: usize,
+    /// Client connections served at once. Further connections are refused.
+    pub max_connections: usize,
+    /// How long a new connection may take to send `HELLO`.
+    pub handshake_timeout: Duration,
 }
 
 impl Default for Config {
@@ -42,6 +46,8 @@ impl Default for Config {
             drain_timeout: Duration::from_secs(10),
             invalidation_queue: 10_000,
             shards: 64,
+            max_connections: 1024,
+            handshake_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -109,6 +115,16 @@ const SETTINGS: &[Setting] = &[
         flag: "shards",
         env: "PERFCACHE_SHARDS",
         help: "store lock shards, a power of two [64]",
+    },
+    Setting {
+        flag: "max-connections",
+        env: "PERFCACHE_MAX_CONNECTIONS",
+        help: "client connections served at once [1024]",
+    },
+    Setting {
+        flag: "handshake-timeout",
+        env: "PERFCACHE_HANDSHAKE_TIMEOUT",
+        help: "time a new connection has to send HELLO [10s]",
     },
 ];
 
@@ -195,6 +211,14 @@ impl Config {
                     .parse()
                     .map_err(|_| invalid(format!("{value:?} is not a count")))?;
             }
+            "max-connections" => {
+                self.max_connections = value
+                    .parse()
+                    .map_err(|_| invalid(format!("{value:?} is not a count")))?;
+            }
+            "handshake-timeout" => {
+                self.handshake_timeout = parse_duration(value).map_err(invalid)?;
+            }
             _ => return Err(error(name, "unknown setting, see --help")),
         }
         Ok(())
@@ -236,6 +260,12 @@ impl Config {
         }
         if self.drain_timeout.is_zero() || self.drain_timeout > Duration::from_secs(3600) {
             return Err(error("drain-timeout", "must be between 1ms and 1h"));
+        }
+        if self.max_connections == 0 {
+            return Err(error("max-connections", "must be at least 1"));
+        }
+        if self.handshake_timeout.is_zero() || self.handshake_timeout > Duration::from_secs(3600) {
+            return Err(error("handshake-timeout", "must be between 1ms and 1h"));
         }
         if self.listen.port() != 0 && self.listen.port() == self.http_listen.port() {
             return Err(error(

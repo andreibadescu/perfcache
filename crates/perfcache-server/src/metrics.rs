@@ -12,6 +12,8 @@ pub struct Metrics {
     pub connections: AtomicI64,
     /// Client connections accepted since start.
     pub connections_total: AtomicU64,
+    /// Connections refused at the connection limit.
+    pub connections_refused: AtomicU64,
     /// `GET` requests.
     pub gets: AtomicU64,
     /// `GET` requests that found a value.
@@ -63,6 +65,12 @@ impl Metrics {
             "counter",
             "Client connections accepted.",
             &[("", get(&self.connections_total))],
+        );
+        out.metric(
+            "perfcache_connections_refused_total",
+            "counter",
+            "Connections refused at the connection limit.",
+            &[("", get(&self.connections_refused))],
         );
         out.metric(
             "perfcache_requests_total",

@@ -15,8 +15,8 @@ complete the handshake in time.
 
 #### Scenario: A subscriber that never reads gets a reset instead of growing
 
-- **WHEN** a subscriber stops reading while another client writes 10,000 keys of 60 KB each
-- **THEN** the server sends that subscriber a reset, its resident memory stays below 400 MiB, and the reset counter rises
+- **WHEN** a subscriber stops reading while another client writes 3,000 keys of 60 KB each to a server with a 64 MiB memory limit
+- **THEN** the server's resident memory stays below 150 MiB and its reset counter rises
 
 #### Scenario: Connections beyond the limit are refused
 
