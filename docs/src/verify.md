@@ -32,10 +32,11 @@ refuses a version that already has a release.
    "Re-run failed jobs" on the same run within 7 days, while its artifacts are
    kept. A fix in the code needs a new patch version, because a re-run builds
    the tagged commit.
-6. After the first release, make the `perfcache` and `charts/perfcache`
-   packages public, on each package's settings page under your account's
-   packages; GHCR creates them private, and making a package public cannot be
-   undone.
+6. Check that the `perfcache` and `charts/perfcache` packages are public, on
+   each package's page under your account's packages. Pushed by this public
+   repository's workflow, they took its visibility for v0.1.0; a package created
+   while the repository was private would need making public by hand, which
+   cannot be undone.
 7. Verify the release as described on [Deploy](deploy.md#verify-a-release).
 
 To withdraw a release, delete the GitHub release and the GHCR versions. Never
