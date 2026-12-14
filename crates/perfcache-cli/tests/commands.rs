@@ -327,6 +327,9 @@ fn every_server_setting_is_on_the_tuning_page() {
         .collect();
     assert!(flags.len() >= 11, "{flags:?}");
     for flag in flags {
-        assert!(page.contains(&format!("`{flag}`")), "{flag} is not on the Tuning page");
+        assert!(
+            page.contains(&format!("`{flag}`")),
+            "{flag} is not on the Tuning page"
+        );
     }
 }
