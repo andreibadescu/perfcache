@@ -2,23 +2,36 @@
 
 ## 1. Tests first
 
-- [ ] 1.1 Write failing tests for every scenario: process tests for memory, connection limit, handshake timeout and accept backoff; client tests for deletes, limits and refresh; a store test for seeded hashing
+- [x] 1.1 Write failing tests for every scenario: process tests for memory, connection limit, handshake timeout and accept backoff; client tests for deletes, limits and refresh; a store test for seeded hashing
 
 ## 2. Server
 
-- [ ] 2.1 Version and broadcast every delete
-- [ ] 2.2 Bound reply bytes and invalidation bytes per connection, add `--max-connections` with `TOO_MANY_CONNECTIONS`, and the handshake timeout
-- [ ] 2.3 Back off and rate-limit logs after accept errors on both listeners
-- [ ] 2.4 Seed the store's key hash at start
+- [x] 2.1 Version and broadcast every delete
+- [x] 2.2 Bound reply bytes and invalidation bytes per connection, add `--max-connections` with `TOO_MANY_CONNECTIONS`, and the handshake timeout
+- [x] 2.3 Back off and rate-limit logs after accept errors on both listeners
+- [x] 2.4 Seed the store's key hash at start
 
 ## 3. Client
 
-- [ ] 3.1 Honour the server's frame and value limits
-- [ ] 3.2 Make refresh call the loader and write to L2
+- [x] 3.1 Honour the server's frame and value limits
+- [x] 3.2 Make refresh call the loader and write to L2
 
 ## 4. Docs and verification
 
-- [ ] 4.1 Document the trust model, the memory bound and the new setting; correct the L1 example output and the benchmark wording
-- [ ] 4.2 Run `./check`, verify each scenario and record the evidence
+- [x] 4.1 Document the trust model, the memory bound and the new setting; correct the L1 example output and the benchmark wording
+- [x] 4.2 Run `./check`, verify each scenario and record the evidence
 
 ## Evidence
+
+- PASS | A client that never reads cannot grow the server | a_client_that_never_reads_cannot_grow_the_server (perfcache-cli tests/server.rs) at 0e46f89: 3 connections each pipeline 1,100 reads of a 512 KiB value and never read, against `--memory-limit 128Mi` | resident 4 MiB before and 11 MiB with the 3 stalled readers, and another client's PING is answered; before the fix the same test measured 1,545 MiB
+- PASS | A subscriber that never reads gets a reset instead of growing | a_subscriber_that_never_reads_gets_a_reset_instead_of_growing: a stalled subscriber while another client writes 3,000 keys of 60 KB to a 64 MiB server | resident 68 MiB and perfcache_resets_sent_total at least 1; before the fix 239 MiB
+- PASS | Connections beyond the limit are refused | connections_beyond_the_limit_are_refused with `--max-connections 4` | the fifth connection receives a TOO_MANY_CONNECTIONS error (code 6) and EOF, the 4 open ones answer PING, perfcache_connections_refused_total is 1, and a new connection works once they close; before the fix the fifth got no frame within 10 s
+- PASS | A connection that never sends HELLO is closed | a_connection_that_never_sends_hello_is_closed (perfcache-server tests/server.rs) with a 200 ms handshake timeout | the server closes the silent connection between 150 ms and 3 s, and a new client still works; before the fix it waited out the 10 s test limit
+- PASS | The file descriptor limit does not spin the server | the_file_descriptor_limit_does_not_spin_the_server: `ulimit -n 40`, 64 idle clients for 3 s | 10 ms of CPU and 2 accept-error lines in 3 s, and a new client connects after they leave; before the fix 3.04 s of CPU and 684,702 lines
+- PASS | Placement differs between starts | store::tests::placement_is_seeded_per_store | two stores hash the same 64 keys differently, and 16,000 keys spread over 16 shards with more than 700 each; it failed before the seed was added
+- PASS | Deleting a key L2 no longer holds invalidates the others | deleting_a_key_l2_no_longer_holds_invalidates_the_others (perfcache tests/coherence.rs): B caches a key, the store drops it without a broadcast as an eviction does, A deletes it | A's delete returns false and B's copy is gone; before the fix B kept it
+- PASS | Large values round-trip through the client | large_values_round_trip_through_the_client: a server with 64 MiB frames and 32 MiB values, a 10,000,000-byte value written by A and read by B | B reads it byte for byte and neither client reconnects; before the fix B's read failed and it reconnected
+- PASS | An oversized write is refused without reconnecting | an_oversized_write_is_refused_without_reconnecting: a 9 MiB set against the default 8 MiB frame limit | ClientError::Server with code 2 (value too large), no reconnect, still connected, and L1 still holds an earlier entry; before the fix the connection dropped
+- PASS | Refresh calls the loader and updates other clients | refresh_calls_the_loader_and_updates_other_clients: A with refresh_after 200 ms, the loader switched from v1 to v2 after 300 ms | A's stale read returns v1 at once, the loader runs exactly once more in the background, A then holds v2, B's v1 copy is invalidated and B reads v2 from L2; before the fix the loader never ran again
+- PASS | Server docs state the trust model and the memory bound | docs/src/server.md at 0e46f89, built by scripts/docs | a Trust model section (no authentication or TLS, trusted clients only) and a Memory section with `memory-limit + max-connections × (max-frame + max(1 MiB, max-value-size + 64 KiB) + 2 MiB)`, and the two new settings in the table
+- PASS | Example output and memory claims are current | cargo run --example l1 in the container (6 CPUs), and docs/src/benchmarks.md | the page now shows the real "1 entry, 90581 of 67108864 bytes used", and the benchmark page says the limit does not count allocator overhead, which Redis's used_memory includes. ./check exit 0 with 146 tests in 19 suites. In the lab at 0e46f89, perfcache bench (4 connections × 16 for 10 s, server on CPUs 0-1) ran 1,368,557 to 1,379,143 requests/s with 0 failed over 3 runs, against 1,321,978/s at c746599
