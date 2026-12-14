@@ -14,7 +14,18 @@ export RUSTFLAGS='-D warnings' RUSTDOCFLAGS='-D warnings' CARGO_TERM_COLOR=never
 
 site=target/site
 # mdBook clears its output folder, so the API reference is copied in afterwards.
-mdbook build --dest-dir "$site" docs
+# It exits 0 after some errors, such as a missing include, so any error or
+# warning it logs fails the build, as -D warnings does for Rust.
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+status=0
+mdbook build --dest-dir "$site" docs > "$log" 2>&1 || status=$?
+cat "$log" >&2
+[ "$status" = 0 ] || exit "$status"
+if grep -Eq '\b(ERROR|WARN)\b' "$log"; then
+    echo 'mdBook reported errors or warnings.' >&2
+    exit 1
+fi
 rm -rf target/doc
 cargo doc --locked --no-deps --quiet -p perfcache -p perfcache-core -p perfcache-server
 cp -R target/doc "$site/api"

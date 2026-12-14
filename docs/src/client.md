@@ -22,6 +22,7 @@ B reads hello (from L2, now in B's L1)
 B reads hello (from L1)
 B reads bonjour after A's write
 B loaded profile of user:7; A now reads profile of user:7
+ClientMetrics { l1_hits: 1, l1_misses: 3, l2_hits: 2, l2_misses: 1, l2_errors: 0, loader_calls: 1, invalidations: 2, resets: 0, reconnects: 0, connected: true }
 ```
 
 In the coherence test, a write through one client was visible to the other within
