@@ -18,8 +18,9 @@ described in these pages. Plans, specs and evidence for each step are in `opensp
 
 ## Not in v1
 
-- Packaging and operations: a container image, a Helm chart, a metrics and
-  dashboard stack, and CI. They come when perfcache is distributed.
+- A Grafana dashboard and tests on every push. The container image, Helm chart,
+  manifest and signed releases are on [Deploy](deploy.md), metrics and logs on
+  [Observability](observability.md).
 
 - Redis compatibility. perfcache has its own protocol, client and tools.
 - Sharding (v2), replicas with automatic failover (v3).

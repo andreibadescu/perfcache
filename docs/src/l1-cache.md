@@ -1,5 +1,7 @@
 # L1 cache
 
+The example is `crates/perfcache/examples/l1.rs`, which `./check` compiles:
+
 ```rust
 {{#include ../../crates/perfcache/examples/l1.rs}}
 ```

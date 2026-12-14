@@ -3,7 +3,8 @@
 `perfcache::Client` puts an L1 in front of the server. Writes go to L2, which
 pushes `(key, version)` to every other client, and each client drops older L1
 copies. Run the example in the same development container as a server, because
-the container publishes no ports:
+the container publishes no ports. The example is
+`crates/perfcache/examples/two_tier.rs`:
 
 ```rust
 {{#include ../../crates/perfcache/examples/two_tier.rs}}
