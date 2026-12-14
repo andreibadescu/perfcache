@@ -1,0 +1,69 @@
+#!/bin/sh
+# Build the documentation site into target/site/: the mdBook pages from docs/ and
+# the API reference of the library crates in target/site/api/. Then check that
+# every relative link, asset and fragment in the book's pages resolves.
+#
+#   scripts/dev-vm run scripts/docs
+#
+# Open target/site/index.html in a browser. ./check runs this too.
+set -eu
+cd "$(dirname "$0")/.."
+[ "${STARTER_WORKSPACE:-}" = 1 ] || { echo 'Run in the development container: scripts/dev-vm run scripts/docs' >&2; exit 2; }
+# The same flags as ./quality, so both share one build cache.
+export RUSTFLAGS='-D warnings' RUSTDOCFLAGS='-D warnings' CARGO_TERM_COLOR=never
+
+site=target/site
+# mdBook clears its output folder, so the API reference is copied in afterwards.
+mdbook build --dest-dir "$site" docs
+rm -rf target/doc
+cargo doc --locked --no-deps --quiet -p perfcache -p perfcache-core -p perfcache-server
+cp -R target/doc "$site/api"
+
+# rustdoc checks its own pages, so only the book's pages are parsed here.
+python3 - "$site" <<'PY'
+import html.parser, pathlib, sys, urllib.parse
+
+site = pathlib.Path(sys.argv[1]).resolve()
+api = site / "api"
+
+class Page(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links, self.ids = [], set()
+
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:
+            if value is not None and name in ("id", "name"):
+                self.ids.add(value)
+            if value is not None and name in ("href", "src"):
+                self.links.append(value)
+
+pages = {}
+def parse(path):
+    if path not in pages:
+        pages[path] = Page()
+        pages[path].feed(path.read_text(encoding="utf-8"))
+    return pages[path]
+
+errors = []
+for path in sorted(site.rglob("*.html")):
+    # 404.html is for web servers: its links are absolute from the site root.
+    if api in path.parents or path == site / "404.html":
+        continue
+    for link in parse(path).links:
+        url = urllib.parse.urlsplit(link)
+        if url.scheme or url.netloc:
+            continue
+        target = (path.parent / urllib.parse.unquote(url.path)).resolve() if url.path else path
+        if target.is_dir():
+            target = target / "index.html"
+        page = path.relative_to(site)
+        if site not in target.parents or not target.is_file():
+            errors.append(f"{page}: {link} names a missing file")
+        elif url.fragment and target.suffix == ".html" and urllib.parse.unquote(url.fragment) not in parse(target).ids:
+            errors.append(f"{page}: {link} names a missing fragment")
+for error in errors:
+    print(error, file=sys.stderr)
+sys.exit(1 if errors else 0)
+PY
+echo "Built $site/index.html"

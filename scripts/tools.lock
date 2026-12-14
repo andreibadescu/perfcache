@@ -13,3 +13,4 @@ rtk           1.3.0    82c3f2e3e60dc11f7e2c55656ca262fd52108ebe521f5cd3cae90c6a1
 tkr           0.3.0    e1f4ee2e5504ae14c6bf6c7b40af5428c2720443a1cc5d4f9628f1e82dcc77b3  https://github.com/devxdh/tokrim/releases/download/v0.3.0/tkr-aarch64-unknown-linux-gnu.tar.gz         tkr
 cargo-deny    0.22.3   7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d  https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-aarch64-unknown-linux-musl.tar.gz cargo-deny-0.22.3-aarch64-unknown-linux-musl/cargo-deny
 node          26.15.0  7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67  https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.gz                                  node-v26.15.0-linux-arm64/
+mdbook        0.5.4    753e5c5c363ee8a56972344dcf91466f005a51db84a7aeffe427ae3ef83d6d44  https://github.com/rust-lang/mdBook/releases/download/v0.5.4/mdbook-v0.5.4-aarch64-unknown-linux-musl.tar.gz mdbook

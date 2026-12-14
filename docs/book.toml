@@ -1,0 +1,17 @@
+[book]
+title = "perfcache"
+description = "A two-tier cache in Rust: an in-process L1 kept coherent with a shared L2 server"
+language = "en"
+src = "src"
+
+[build]
+# A page missing from src/ fails the build instead of being created empty.
+create-missing = false
+
+[output.html]
+# Every link stays relative, so the site reads from local files.
+no-section-label = true
+
+[output.html.playground]
+# The examples need a server and Tokio, and reading must not need the network.
+runnable = false

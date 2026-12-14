@@ -29,7 +29,7 @@ export STARTER_WORKSPACE=1
 ENV
 . /etc/profile.d/perfcache.sh
 
-for tool in jq trivy kind kubectl helm rtk tkr cargo-deny node openspec; do
+for tool in jq trivy kind kubectl helm rtk tkr cargo-deny node openspec mdbook; do
     printf '%s: ' "$tool"
     case "$tool" in
         kubectl) kubectl version --client 2>&1 | head -n 1 ;;

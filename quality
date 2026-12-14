@@ -27,5 +27,6 @@ project_tests() {
 [ "$1" != style ] || exit 0
 (strict_build)
 (project_tests)
+sh scripts/docs
 # Needs crates.io, so it runs only with dependency checks.
 [ "$1" != security ] || python3 scripts/dep-age
