@@ -14,8 +14,9 @@ COPY . .
 RUN cargo build --locked --release -p perfcache-cli \
     && install -D -m 0755 target/release/perfcache /out/perfcache
 
-# gcr.io/distroless/cc-debian12:nonroot
-FROM gcr.io/distroless/cc-debian12@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+# gcr.io/distroless/cc-debian13:nonroot. The binary, built against Debian 12's
+# older glibc, runs on Debian 13's.
+FROM gcr.io/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="perfcache" \
       org.opencontainers.image.description="Two-tier cache server: a shared L2 that keeps in-process L1 caches coherent" \

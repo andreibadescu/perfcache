@@ -5,9 +5,9 @@ replica; two replicas would be two separate caches.
 
 ## Container image
 
-The `Dockerfile` at the repository root builds the release binary on
-`gcr.io/distroless/cc-debian12:nonroot`: no shell, no package manager, user
-65532. Both base images are pinned by digest and are multi-arch, so the same file
+The `Dockerfile` at the repository root builds the release binary on Debian 12
+and runs it on `gcr.io/distroless/cc-debian13:nonroot`: no shell, no package
+manager, user 65532. Both base images are pinned by digest and are multi-arch, so the same file
 builds `linux/amd64` and `linux/arm64`.
 
 ```sh

@@ -1,7 +1,9 @@
 # Design: image, chart and manifest
 
 - **Image.** Build stage `rust:1.100.1-slim-bookworm`, runtime
-  `gcr.io/distroless/cc-debian12:nonroot`, both by digest (multi-arch indexes, so
+  `gcr.io/distroless/cc-debian13:nonroot` (the Debian 12 variant carried two HIGH
+  findings fixed upstream; a binary built against Debian 12's glibc runs on
+  Debian 13's), both by digest (multi-arch indexes, so
   the same Dockerfile builds amd64 and arm64). glibc rather than a static musl
   binary, because musl's allocator is slow for an allocation-heavy server. The
   build sets `RUSTUP_TOOLCHAIN` to the image's toolchain so `rust-toolchain.toml`
