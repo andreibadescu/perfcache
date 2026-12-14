@@ -37,3 +37,8 @@ background and write its value to L2, even while L2 holds the key.
 
 - **WHEN** a key loaded by client A becomes stale while L2 still holds it, and the loader now returns a new value
 - **THEN** A's next `get_or_load` returns the old value at once, the loader runs once in the background, and A and client B then read the new value
+
+#### Scenario: A refresh whose L2 write fails keeps the loaded value
+
+- **WHEN** a stale key is refreshed while L2 is down, or with a value larger than L2 accepts, and 20 reads follow within one refresh period
+- **THEN** the loader runs once for the refresh and the later reads return its value from L1

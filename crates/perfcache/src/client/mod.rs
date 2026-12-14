@@ -391,7 +391,13 @@ impl Client {
             value: loaded,
             version: 0,
         };
-        registration.finish(Some((&local, ttl)));
+        // A refresh replaces the stale copy even though L2 did not take the new
+        // value, or every later stale read would call the loader again.
+        if refresh {
+            registration.finish_replacing(&local, ttl);
+        } else {
+            registration.finish(Some((&local, ttl)));
+        }
         Ok(local)
     }
 

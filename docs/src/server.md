@@ -46,18 +46,21 @@ NetworkPolicy, or loopback. The HTTP port exposes health and metrics, not data.
 `--memory-limit` bounds the entries. Connections need memory on top of it, and
 each one is bounded:
 
-- its read buffer: up to `--max-frame` while a large request arrives;
+- its read buffer: up to `--max-frame` plus 16 KiB while a large request
+  arrives, given back once it has been handled;
+- the request it is handling: one value of up to `--max-value-size`. A write
+  over that limit is refused straight from the read buffer, without a copy;
 - its replies waiting to be written: at most the larger of 1 MiB and
   `--max-value-size` plus 64 KiB. A client that stops reading stops its
   connection's reader, so its requests wait in the kernel's socket buffers;
 - its invalidations: at most `--invalidation-queue` entries and 1 MiB of keys
-  queued, after which the client gets a reset and clears its L1, plus up to as
-  much again being written.
+  and bookkeeping queued, after which the client gets a reset and clears its
+  L1, plus up to as much again being written.
 
-So the server stays below `memory-limit + max-connections × (max-frame +
-max(1 MiB, max-value-size + 64 KiB) + 2 MiB)`, plus allocator overhead. At the
-defaults a connection can hold about 11 MiB at worst and an idle one tens of
-KiB. Size the process for the busy case you expect, and lower `--max-frame` and
+So the server stays below `memory-limit + max-connections × (max-frame + 16 KiB
++ max-value-size + max(1 MiB, max-value-size + 64 KiB) + 2 MiB)`, plus what the
+allocator keeps of memory freed. At the defaults a connection can hold about
+12 MiB at worst and an idle one tens of KiB. Size the process for the busy case you expect, and lower `--max-frame` and
 `--max-connections` to tighten the bound. A connection over `--max-connections`
 receives a `TOO_MANY_CONNECTIONS` error and is closed. One that sends no `HELLO`
 within `--handshake-timeout` is closed. After failing to accept a connection, for

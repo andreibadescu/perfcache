@@ -43,7 +43,9 @@ When something goes wrong:
 
 With `refresh_after`, a read of a stale entry returns it at once and starts one
 background refresh. The refresh calls the loader and writes the value to L2,
-whose invalidation updates every other client.
+whose invalidation updates every other client. If L2 is unreachable or refuses
+the value, the refreshed value replaces the stale one in this client's L1 only,
+and the next refresh is due after another `refresh_after`.
 
 The worst-case staleness is the TTL, so choose `time_to_live` with that in mind.
 `Client::metrics` returns L1 and L2 hits and misses, loader calls, invalidations,

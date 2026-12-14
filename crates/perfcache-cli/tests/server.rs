@@ -489,3 +489,43 @@ fn the_file_descriptor_limit_does_not_spin_the_server() {
         assert_eq!(reply(later.call(2, &Frame::Ping).await).status, Status::Ok);
     });
 }
+
+#[test]
+fn stalled_connections_stay_within_the_documented_bound() {
+    // At the default limits: max-frame 8 MiB, a reply budget of 1 MiB + 64 KiB,
+    // one value of 1 MiB and 2 MiB of invalidations, plus a 16 KiB read chunk.
+    const BOUND: u64 = 8 * MIB + 16 * 1024 + MIB + 64 * 1024 + MIB + 2 * MIB;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let process = Process::start(&[]);
+    runtime.block_on(async {
+        let mut setter = Raw::ready(process.addr, false).await;
+        let written = setter.call(2, &set(b"big", &vec![b'v'; 1 << 20], 0)).await;
+        assert_eq!(reply(written).status, Status::Ok);
+    });
+    let before = process.resident_bytes();
+    // A refused write just within the frame limit, then reads that fill the reply budget.
+    let mut frames = vec![set(b"refused", &vec![b'x'; 8_380_000], 0)];
+    frames.extend((0..4).map(|_| Frame::Get {
+        key: b"big".to_vec(),
+    }));
+    let requests = hello_and(false, frames);
+    let stalled: Vec<TcpStream> = (0..8)
+        .map(|_| {
+            let mut stream = TcpStream::connect(process.addr).unwrap();
+            stream.write_all(&requests).unwrap();
+            stream
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs(2));
+    let per_connection = process.resident_bytes().saturating_sub(before) / 8;
+    println!(
+        "{} KiB per stalled connection, bound {} KiB",
+        per_connection / 1024,
+        BOUND / 1024
+    );
+    assert!(
+        per_connection < BOUND,
+        "{per_connection} bytes per connection"
+    );
+    drop(stalled);
+}

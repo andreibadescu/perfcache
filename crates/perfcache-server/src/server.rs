@@ -21,12 +21,19 @@ use crate::config::Config;
 use crate::http;
 use crate::log::{Throttle, log, suppressed};
 use crate::metrics::Metrics;
-use crate::store::Store;
+use crate::store::{Found, Store};
 
 /// Encoded replies queued per connection before the reader waits for the writer.
 const REPLY_QUEUE: usize = 1024;
-/// Bytes of invalidation keys queued for one subscriber before it gets a reset.
+/// Bytes of invalidations, keys and per-entry overhead, queued for one subscriber
+/// before it gets a reset.
 const INVALIDATION_BYTES: usize = 1 << 20;
+/// What a queued invalidation costs beyond its key: the shared key's header, the
+/// queue node and the entry in the writer's batch.
+const INVALIDATION_OVERHEAD: usize = 64;
+/// Read buffers above this size are returned to the allocator once no large frame
+/// is arriving.
+const READ_BUFFER_KEEP: usize = 1 << 20;
 /// First wait after a failed accept. It doubles up to the maximum.
 const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
 /// Longest wait after a failed accept.
@@ -120,8 +127,9 @@ impl Subscriber {
         if self.overflowed.load(Ordering::Acquire) {
             return;
         }
+        let cost = key.len() + INVALIDATION_OVERHEAD;
         if self.queued.load(Ordering::Acquire) >= self.limit
-            || self.queued_bytes.load(Ordering::Acquire) + key.len() > INVALIDATION_BYTES
+            || self.queued_bytes.load(Ordering::Acquire) + cost > INVALIDATION_BYTES
         {
             if !self.overflowed.swap(true, Ordering::AcqRel) {
                 let _ = self.queue.send(Push::Reset);
@@ -130,7 +138,7 @@ impl Subscriber {
             return;
         }
         self.queued.fetch_add(1, Ordering::AcqRel);
-        self.queued_bytes.fetch_add(key.len(), Ordering::AcqRel);
+        self.queued_bytes.fetch_add(cost, Ordering::AcqRel);
         let _ = self.queue.send(Push::Invalidate(key.clone(), version));
     }
 }
@@ -407,6 +415,7 @@ enum Next {
 impl Connection<'_> {
     async fn read_loop(&mut self, mut reader: OwnedReadHalf, mut shutdown: watch::Receiver<bool>) {
         let max_frame = self.state.config.max_frame;
+        let max_value = self.state.config.max_value_size as usize;
         let handshake_timeout = self.state.config.handshake_timeout;
         let handshake_deadline = tokio::time::Instant::now() + handshake_timeout;
         let mut buffer = Vec::with_capacity(READ_CHUNK);
@@ -414,6 +423,25 @@ impl Connection<'_> {
         loop {
             let mut start = 0;
             loop {
+                // An oversized value is refused from the buffer, without decoding it,
+                // so it is never copied out only to be dropped.
+                if let Some(set) = protocol::peek_set(&buffer[start..])
+                    && self.handshaken
+                    && set.value_len > max_value
+                    && set.len <= max_frame as usize
+                {
+                    if buffer.len() - start < set.len {
+                        break;
+                    }
+                    start += set.len;
+                    if matches!(
+                        self.refuse_value(set.request_id, set.value_len).await,
+                        Next::Close
+                    ) {
+                        return;
+                    }
+                    continue;
+                }
                 match protocol::decode(&buffer[start..], max_frame) {
                     Ok(Some(decoded)) => {
                         start += decoded.len;
@@ -434,7 +462,7 @@ impl Connection<'_> {
                 }
             }
             buffer.drain(..start);
-            buffer.reserve(READ_CHUNK);
+            reserve_read(&mut buffer);
             if draining {
                 // Answer requests still on their way until the client goes quiet or
                 // closes. The drain timeout bounds a client that keeps sending.
@@ -473,32 +501,20 @@ impl Connection<'_> {
         let reply = match frame {
             Frame::Get { key } => {
                 Metrics::inc(&state.metrics.gets);
-                match state.store.get(&key) {
-                    Some(found) => {
-                        Metrics::inc(&state.metrics.hits);
-                        Reply {
-                            status: Status::Ok,
-                            version: found.version,
-                            ttl_ms: found.ttl_ms,
-                            value: found.value.to_vec(),
-                        }
-                    }
-                    None => not_found(),
+                let found = state.store.get(&key);
+                if found.is_some() {
+                    Metrics::inc(&state.metrics.hits);
                 }
+                return self.send_found(request_id, found).await;
             }
             Frame::Set { key, value, ttl_ms } => {
-                Metrics::inc(&state.metrics.sets);
-                let max = state.config.max_value_size;
-                if value.len() > max as usize {
-                    Metrics::inc(&state.metrics.values_too_large);
-                    let message = format!(
-                        "value of {} bytes exceeds the maximum of {max}",
-                        value.len()
-                    );
-                    return self
-                        .error(request_id, ErrorCode::VALUE_TOO_LARGE, message)
-                        .await;
+                if value.len() > state.config.max_value_size as usize {
+                    let len = value.len();
+                    // The refused value must not stay alive while the error waits.
+                    drop((key, value));
+                    return self.refuse_value(request_id, len).await;
                 }
+                Metrics::inc(&state.metrics.sets);
                 let written = state.store.set(&key, &value, ttl_ms);
                 state.broadcast(self.id, &key, written.version);
                 Reply {
@@ -617,28 +633,90 @@ impl Connection<'_> {
         self.send(request_id, &Frame::Welcome(welcome)).await
     }
 
+    /// Refuses a write whose value is over the limit. The connection stays open.
+    async fn refuse_value(&self, request_id: u32, len: usize) -> Next {
+        let metrics = &self.state.metrics;
+        Metrics::inc(&metrics.sets);
+        Metrics::inc(&metrics.values_too_large);
+        let max = self.state.config.max_value_size;
+        let message = format!("value of {len} bytes exceeds the maximum of {max}");
+        self.error(request_id, ErrorCode::VALUE_TOO_LARGE, message)
+            .await
+    }
+
     /// Sends an error. A value-too-large error keeps the connection open.
     async fn error(&self, request_id: u32, code: ErrorCode, message: String) -> Next {
         self.send(request_id, &Frame::Error { code, message }).await
     }
 
-    /// Queues a reply once the reply budget has room for it. A client that stops
-    /// reading stops this connection's reader here, so its requests wait in the
-    /// kernel's socket buffers rather than as replies in memory.
+    /// Queues a small reply once the reply budget has room for it. A client that
+    /// stops reading stops this connection's reader here, so its requests wait in
+    /// the kernel's socket buffers rather than as replies in memory.
     async fn send(&self, request_id: u32, frame: &Frame) -> Next {
         let mut bytes = Vec::new();
         if protocol::encode(request_id, frame, &mut bytes).is_err() {
             return Next::Close;
         }
-        // A reply larger than the budget takes all of it.
-        let share = u32::try_from(bytes.len().min(self.budget_bytes)).unwrap_or(u32::MAX);
-        let Ok(permit) = self.budget.clone().acquire_many_owned(share).await else {
+        let Some(permit) = self.reserve(bytes.len()).await else {
             return Next::Close;
         };
+        self.queue(bytes, permit).await
+    }
+
+    /// Queues a `GET` reply. Its share of the budget is taken before the reply is
+    /// built, and the stored value is copied once, into the reply.
+    async fn send_found(&self, request_id: u32, found: Option<Found>) -> Next {
+        let len = protocol::reply_len(found.as_ref().map_or(0, |f| f.value.len()));
+        let Some(permit) = self.reserve(len).await else {
+            return Next::Close;
+        };
+        let mut bytes = Vec::with_capacity(len);
+        let encoded = match found {
+            Some(f) => protocol::encode_reply(
+                request_id,
+                Status::Ok,
+                f.version,
+                f.ttl_ms,
+                &f.value,
+                &mut bytes,
+            ),
+            None => protocol::encode_reply(request_id, Status::NotFound, 0, 0, &[], &mut bytes),
+        };
+        if encoded.is_err() {
+            return Next::Close;
+        }
+        self.queue(bytes, permit).await
+    }
+
+    /// Waits for a reply's share of the budget. A reply larger than the budget
+    /// takes all of it.
+    async fn reserve(&self, len: usize) -> Option<OwnedSemaphorePermit> {
+        let share = u32::try_from(len.min(self.budget_bytes)).unwrap_or(u32::MAX);
+        self.budget.clone().acquire_many_owned(share).await.ok()
+    }
+
+    async fn queue(&self, bytes: Vec<u8>, permit: OwnedSemaphorePermit) -> Next {
         if self.replies.send((bytes, permit)).await.is_err() {
             return Next::Close;
         }
         Next::Continue
+    }
+}
+
+/// Makes room for the rest of a large frame that has started, reserved once and
+/// exactly, or else for one more chunk. Amortized growth could double the buffer
+/// past the frame limit. A large buffer is given back once no large frame arrives.
+fn reserve_read(buffer: &mut Vec<u8>) {
+    match protocol::declared_len(buffer) {
+        Some(total) if total > buffer.len() + READ_CHUNK => {
+            buffer.reserve_exact(total - buffer.len() + READ_CHUNK);
+        }
+        _ => {
+            if buffer.capacity() > READ_BUFFER_KEEP {
+                buffer.shrink_to(buffer.len() + READ_CHUNK);
+            }
+            buffer.reserve_exact(READ_CHUNK);
+        }
     }
 }
 
@@ -687,7 +765,7 @@ async fn write_loop(
             biased;
             reply = replies.recv() => match reply {
                 Some((bytes, permit)) => {
-                    buffer.extend_from_slice(&bytes);
+                    take_reply(&mut buffer, bytes);
                     held.push(permit);
                 }
                 None => open = false,
@@ -697,7 +775,7 @@ async fn write_loop(
         while buffer.len() < FLUSH_BYTES {
             match replies.try_recv() {
                 Ok((bytes, permit)) => {
-                    buffer.extend_from_slice(&bytes);
+                    take_reply(&mut buffer, bytes);
                     held.push(permit);
                 }
                 Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -720,6 +798,10 @@ async fn write_loop(
             writer.write_all(&buffer).await?;
             buffer.clear();
             held.clear();
+            // A large reply's buffer is not kept once its budget is returned.
+            if buffer.capacity() > 2 * FLUSH_BYTES {
+                buffer = Vec::with_capacity(FLUSH_BYTES);
+            }
         }
         if reset_pending {
             // Invalidations stay dropped until the reset has been written, so a
@@ -729,6 +811,16 @@ async fn write_loop(
         }
     }
     writer.shutdown().await
+}
+
+/// Moves a reply into an empty write buffer rather than copying it, so a large
+/// reply is never held twice.
+fn take_reply(buffer: &mut Vec<u8>, bytes: Vec<u8>) {
+    if buffer.is_empty() {
+        *buffer = bytes;
+    } else {
+        buffer.extend_from_slice(&bytes);
+    }
 }
 
 /// Takes one queued push. Returns `true` for a reset.
@@ -743,7 +835,7 @@ fn take_push(
             subscriber.queued.fetch_sub(1, Ordering::AcqRel);
             subscriber
                 .queued_bytes
-                .fetch_sub(key.len(), Ordering::AcqRel);
+                .fetch_sub(key.len() + INVALIDATION_OVERHEAD, Ordering::AcqRel);
             // After an overflow, everything queued before the reset is covered by it.
             if !subscriber.overflowed.load(Ordering::Acquire) {
                 invalidations.push((key.to_vec(), version));

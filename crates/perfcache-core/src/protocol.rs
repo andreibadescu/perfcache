@@ -204,6 +204,81 @@ impl fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
+/// Returns the total length of the frame at the start of `bytes`, once its length
+/// field has arrived.
+#[must_use]
+pub fn declared_len(bytes: &[u8]) -> Option<usize> {
+    let field: [u8; LENGTH_FIELD] = bytes.get(..LENGTH_FIELD)?.try_into().ok()?;
+    Some(u32::from_le_bytes(field) as usize + LENGTH_FIELD)
+}
+
+/// The header of a `SET` frame, read before the frame is decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetHeader {
+    /// The frame's total length, including the length field.
+    pub len: usize,
+    /// The request id.
+    pub request_id: u32,
+    /// The length of the value.
+    pub value_len: usize,
+}
+
+/// Reads the header of a `SET` frame at the start of `bytes` once its key length
+/// has arrived, so a server can refuse an oversized value without decoding it.
+/// Returns `None` for other frames and for a header too short to hold the key.
+#[must_use]
+pub fn peek_set(bytes: &[u8]) -> Option<SetHeader> {
+    if *bytes.get(LENGTH_FIELD)? != opcode::SET {
+        return None;
+    }
+    let len = declared_len(bytes)?;
+    let request_id = u32::from_le_bytes(bytes.get(6..HEADER_LEN)?.try_into().ok()?);
+    let key_len = u16::from_le_bytes(
+        bytes
+            .get(HEADER_LEN + 8..HEADER_LEN + 10)?
+            .try_into()
+            .ok()?,
+    );
+    let value_len = len.checked_sub(HEADER_LEN + 10 + usize::from(key_len))?;
+    Some(SetHeader {
+        len,
+        request_id,
+        value_len,
+    })
+}
+
+/// Bytes of a `REPLY` frame that carries `value_len` bytes of value.
+#[must_use]
+pub const fn reply_len(value_len: usize) -> usize {
+    HEADER_LEN + REPLY_FIELDS + value_len
+}
+
+/// Appends a `REPLY` frame without building a [`Reply`], so a stored value is
+/// copied once. It encodes exactly as [`encode`] does. On error `out` is unchanged.
+///
+/// # Errors
+///
+/// Fails if the frame exceeds 4 GiB.
+pub fn encode_reply(
+    request_id: u32,
+    status: Status,
+    version: u64,
+    ttl_ms: u64,
+    value: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), EncodeError> {
+    let body = reply_len(value.len()) - LENGTH_FIELD;
+    let length = u32::try_from(body).map_err(|_| EncodeError::TooLarge(body))?;
+    out.reserve(LENGTH_FIELD + body);
+    out.extend_from_slice(&length.to_le_bytes());
+    out.push(opcode::REPLY);
+    out.push(0);
+    out.extend_from_slice(&request_id.to_le_bytes());
+    put_reply_fields(out, status, version, ttl_ms);
+    out.extend_from_slice(value);
+    Ok(())
+}
+
 /// Appends one encoded frame to `out`. On error `out` is unchanged.
 ///
 /// # Errors
@@ -254,12 +329,7 @@ fn encode_into(request_id: u32, frame: &Frame, out: &mut Vec<u8>) -> Result<(), 
             out.extend_from_slice(&w.run_id.to_le_bytes());
         }
         Frame::Reply(r) => {
-            out.push(match r.status {
-                Status::Ok => 0,
-                Status::NotFound => 1,
-            });
-            out.extend_from_slice(&r.version.to_le_bytes());
-            out.extend_from_slice(&r.ttl_ms.to_le_bytes());
+            put_reply_fields(out, r.status, r.version, r.ttl_ms);
             out.extend_from_slice(&r.value);
         }
         Frame::Error { code, message } => {
@@ -280,6 +350,18 @@ fn encode_into(request_id: u32, frame: &Frame, out: &mut Vec<u8>) -> Result<(), 
     let length = u32::try_from(body).map_err(|_| EncodeError::TooLarge(body))?;
     out[start..start + LENGTH_FIELD].copy_from_slice(&length.to_le_bytes());
     Ok(())
+}
+
+/// Bytes of a reply's status, version and TTL.
+const REPLY_FIELDS: usize = 1 + 8 + 8;
+
+fn put_reply_fields(out: &mut Vec<u8>, status: Status, version: u64, ttl_ms: u64) {
+    out.push(match status {
+        Status::Ok => 0,
+        Status::NotFound => 1,
+    });
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&ttl_ms.to_le_bytes());
 }
 
 fn opcode_of(frame: &Frame) -> u8 {
@@ -535,6 +617,45 @@ mod tests {
         let mut out = Vec::new();
         encode(request_id, frame, &mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn reply_encoding_without_a_reply_matches_encode() {
+        for (status, value) in [(Status::Ok, &b"value"[..]), (Status::NotFound, &b""[..])] {
+            let reply = Frame::Reply(Reply {
+                status,
+                version: 7,
+                ttl_ms: 9,
+                value: value.to_vec(),
+            });
+            let mut direct = vec![1, 2];
+            encode_reply(42, status, 7, 9, value, &mut direct).unwrap();
+            assert_eq!(direct[2..], encoded(42, &reply)[..]);
+            assert_eq!(reply_len(value.len()), direct.len() - 2);
+            assert_eq!(declared_len(&direct[2..]), Some(direct.len() - 2));
+        }
+        assert_eq!(declared_len(&[1, 0, 0]), None);
+    }
+
+    #[test]
+    fn set_header_is_read_without_decoding() {
+        let set = encoded(
+            9,
+            &Frame::Set {
+                key: b"key".to_vec(),
+                value: vec![7; 100],
+                ttl_ms: 5,
+            },
+        );
+        let header = SetHeader {
+            len: set.len(),
+            request_id: 9,
+            value_len: 100,
+        };
+        assert_eq!(peek_set(&set), Some(header));
+        assert_eq!(peek_set(&set[..HEADER_LEN + 10]), Some(header));
+        assert_eq!(peek_set(&set[..HEADER_LEN + 9]), None);
+        assert_eq!(peek_set(&encoded(1, &Frame::Ping)), None);
     }
 
     #[test]

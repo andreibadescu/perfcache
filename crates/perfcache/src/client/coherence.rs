@@ -61,6 +61,20 @@ impl Coherence {
         generation: u64,
         value: Option<(&Versioned, Option<Duration>)>,
     ) -> bool {
+        self.settle(l1, key, generation, value, false)
+    }
+
+    /// Ends a registration like [`Coherence::finish`]. With `replace`, the value
+    /// also replaces a cached copy with a higher version, as long as no
+    /// invalidation arrived meanwhile: a later one still removes it.
+    fn settle(
+        &self,
+        l1: &L1,
+        key: &Arc<[u8]>,
+        generation: u64,
+        value: Option<(&Versioned, Option<Duration>)>,
+        replace: bool,
+    ) -> bool {
         let mut state = self.lock();
         let current = state.generation;
         let Some(fetch) = state.fetching.get_mut(key) else {
@@ -84,7 +98,9 @@ impl Coherence {
         let fresh = generation == current
             && newer
             && l1.get(key).is_none_or(|cached| {
-                cached.version < value.version || (cached.version, value.version) == (0, 0)
+                replace
+                    || cached.version < value.version
+                    || (cached.version, value.version) == (0, 0)
             });
         if fresh {
             match ttl {
@@ -144,6 +160,19 @@ impl<'a> Registration<'a> {
         self.open = false;
         self.coherence
             .finish(self.l1, &self.key, self.generation, value)
+    }
+
+    /// Ends the registration of a refresh, replacing the stale copy with `value`
+    /// unless an invalidation or reset arrived meanwhile.
+    pub(crate) fn finish_replacing(mut self, value: &Versioned, ttl: Option<Duration>) -> bool {
+        self.open = false;
+        self.coherence.settle(
+            self.l1,
+            &self.key,
+            self.generation,
+            Some((value, ttl)),
+            true,
+        )
     }
 }
 

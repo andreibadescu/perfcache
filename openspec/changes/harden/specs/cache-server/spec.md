@@ -13,6 +13,11 @@ complete the handshake in time.
 - **WHEN** three connections each pipeline 1,100 reads of a 512 KiB value and never read the replies, against a server with a 128 MiB memory limit
 - **THEN** the server's resident memory stays below 400 MiB, and another client's requests are still answered
 
+#### Scenario: Stalled connections stay within the documented bound
+
+- **WHEN** 8 connections at the default limits each send a refused write of 8,380,000 bytes and 4 reads of a 1 MiB value, and never read
+- **THEN** the server's resident memory grows by less than the documented worst case per connection
+
 #### Scenario: A subscriber that never reads gets a reset instead of growing
 
 - **WHEN** a subscriber stops reading while another client writes 3,000 keys of 60 KB each to a server with a 64 MiB memory limit

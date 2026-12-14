@@ -538,3 +538,65 @@ async fn refresh_calls_the_loader_and_updates_other_clients() {
     );
     assert_eq!(loads.load(Ordering::SeqCst), 2, "one load per refresh");
 }
+
+/// Loads `key` through `client`, counting loads, with the loader's value in `source`.
+fn counting_loader(
+    source: &Arc<std::sync::Mutex<Vec<u8>>>,
+    loads: &Arc<AtomicUsize>,
+) -> impl FnOnce(Arc<[u8]>) -> std::future::Ready<Result<Vec<u8>, std::io::Error>> + use<> {
+    let (source, loads) = (source.clone(), loads.clone());
+    move |_key| {
+        loads.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(source.lock().unwrap().clone()))
+    }
+}
+
+/// Refreshes a stale key whose new value L2 cannot take, through `fail`, and
+/// checks that one load serves every later read.
+async fn refresh_keeps_value_when_l2_write_fails(new: Vec<u8>, fail: impl AsyncFnOnce(&Server)) {
+    let server = server().await;
+    let a = Client::start(ClientConfig {
+        time_to_live: Some(Duration::from_secs(60)),
+        refresh_after: Some(Duration::from_millis(200)),
+        ..ClientConfig::new(server.addr().to_string())
+    });
+    assert!(a.wait_connected(Duration::from_secs(5)).await);
+    let source = Arc::new(std::sync::Mutex::new(b"v1".to_vec()));
+    let loads = Arc::new(AtomicUsize::new(0));
+    a.get_or_load(b"report", counting_loader(&source, &loads))
+        .await
+        .unwrap();
+    fail(&server).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    source.lock().unwrap().clone_from(&new);
+    let mut last = Arc::from(&b""[..]);
+    // 20 reads within 100 ms, less than one refresh period.
+    for _ in 0..20 {
+        last = a
+            .get_or_load(b"report", counting_loader(&source, &loads))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        2,
+        "one load, then one refresh"
+    );
+    assert!(*last == new[..], "later reads return the refreshed value");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refresh_whose_write_is_refused_keeps_the_loaded_value() {
+    // The server accepts 64 KiB values; the refreshed value is 100 KB.
+    refresh_keeps_value_when_l2_write_fails(vec![b'x'; 100_000], async |_| {}).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refresh_during_an_outage_keeps_the_loaded_value() {
+    refresh_keeps_value_when_l2_write_fails(b"v2".to_vec(), async |server: &Server| {
+        server.shutdown();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    })
+    .await;
+}
