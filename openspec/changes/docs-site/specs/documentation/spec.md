@@ -1,0 +1,56 @@
+# Documentation
+
+## ADDED Requirements
+
+### Requirement: Local documentation site
+
+`scripts/docs` SHALL build a documentation site with one page per topic and the
+Rust API reference of the library crates into `target/site/`, readable from
+local files without a server.
+
+#### Scenario: Site builds in the development container
+
+- **WHEN** `scripts/dev-vm run scripts/docs` runs on a clean checkout
+- **THEN** it exits 0, `target/site/index.html` exists, the sidebar lists every page in `docs/src/SUMMARY.md`, and `target/site/api/` holds the reference for `perfcache`, `perfcache_core` and `perfcache_server`
+
+#### Scenario: Site reads from local files
+
+- **WHEN** the built site is checked for every relative link, asset and fragment in its pages, and opened from `file://`
+- **THEN** each resolves to a file and an `id` in `target/site/`, including the links into the API reference, and search runs without a server
+
+#### Scenario: mdBook is pinned in both environments
+
+- **WHEN** the development image is built and the lab VM is provisioned
+- **THEN** both install mdBook 0.5.4 after checking its SHA-256, and `mdbook --version` prints `mdbook v0.5.4`
+
+### Requirement: Documentation stays correct
+
+`./check` SHALL fail when the site cannot be built, a page link or fragment is
+broken, or the Rust docs have warnings. Code examples in the site SHALL be the
+example programs that `./check` compiles.
+
+#### Scenario: Broken documentation fails the check
+
+- **WHEN** a disposable clone links a page to a missing file, links to a missing heading, includes a missing file, or adds a broken intra-doc link to a library crate
+- **THEN** `./check` exits non-zero in each case and names the problem
+
+#### Scenario: Examples in the site are the compiled programs
+
+- **WHEN** the site is built
+- **THEN** the L1 cache and two-tier client pages show `examples/l1.rs` and `examples/two_tier.rs` exactly, and the README holds no copy of them
+
+### Requirement: One home per fact
+
+Every section of the former README SHALL live in exactly one place. The README
+SHALL keep what perfcache is, a quick start, where the documentation is, and the
+Verify and Release sections, which the site includes.
+
+#### Scenario: Every former section has one home
+
+- **WHEN** each heading of the README at the base commit is looked up in the new README and in `docs/src/`
+- **THEN** each section's text is in exactly one of them, apart from link changes and the two-tier instructions, and the site shows Verify and Release from the README
+
+#### Scenario: Two-tier example runs as documented
+
+- **WHEN** the two-tier client page's commands run in one development container
+- **THEN** the example reaches the server and prints the output the page shows
