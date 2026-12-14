@@ -600,3 +600,42 @@ async fn a_refresh_during_an_outage_keeps_the_loaded_value() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_refresh_does_not_overwrite_a_newer_write() {
+    let server = server().await;
+    let a = Client::start(ClientConfig {
+        time_to_live: Some(Duration::from_secs(60)),
+        refresh_after: Some(Duration::from_millis(200)),
+        ..ClientConfig::new(server.addr().to_string())
+    });
+    assert!(a.wait_connected(Duration::from_secs(5)).await);
+    let loads = Arc::new(AtomicUsize::new(0));
+    let slow_and_too_large = |loads: Arc<AtomicUsize>| {
+        move |_key: Arc<[u8]>| async move {
+            // The first load fits; the refresh's 100 KB value, after 300 ms, does not.
+            if loads.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok::<_, std::io::Error>(b"v1".to_vec());
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok(vec![b'x'; 100_000])
+        }
+    };
+    a.get_or_load(b"doc", slow_and_too_large(loads.clone()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    a.get_or_load(b"doc", slow_and_too_large(loads.clone()))
+        .await
+        .unwrap();
+    // While the refresh's loader runs, this client writes a newer value.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    a.set(b"doc", &b"D3"[..], None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(loads.load(Ordering::SeqCst), 2, "the refresh ran");
+    assert_eq!(
+        a.cached(b"doc").as_deref(),
+        Some(&b"D3"[..]),
+        "the newer write stays"
+    );
+}

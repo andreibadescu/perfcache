@@ -25,6 +25,8 @@
 
 - [x] R1 Keep stalled connections within a stated memory bound (reserve the reply budget before building a reply, encode GET replies from the stored value, drop refused values before waiting, reserve the read buffer exactly, count invalidation overhead), and keep a refresh's value in L1 when its L2 write fails
 
+- [ ] R2 Refuse an oversized write by its header up to the frame limit's exact boundary and only with valid flags, write large replies from their own allocation, and let a failed refresh replace only the copy it found stale
+
 ## Evidence
 
 - PASS | A client that never reads cannot grow the server | a_client_that_never_reads_cannot_grow_the_server (perfcache-cli tests/server.rs) at 0e46f89: 3 connections each pipeline 1,100 reads of a 512 KiB value and never read, against `--memory-limit 128Mi` | resident 4 MiB before and 11 MiB with the 3 stalled readers, and another client's PING is answered; before the fix the same test measured 1,545 MiB

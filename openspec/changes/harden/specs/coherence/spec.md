@@ -42,3 +42,8 @@ background and write its value to L2, even while L2 holds the key.
 
 - **WHEN** a stale key is refreshed while L2 is down, or with a value larger than L2 accepts, and 20 reads follow within one refresh period
 - **THEN** the loader runs once for the refresh and the later reads return its value from L1
+
+#### Scenario: A failed refresh does not overwrite a newer write
+
+- **WHEN** a client writes a key while a refresh of that key is loading a value L2 then refuses
+- **THEN** the client's L1 keeps the value it wrote

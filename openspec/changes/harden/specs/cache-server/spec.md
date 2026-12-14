@@ -15,8 +15,8 @@ complete the handshake in time.
 
 #### Scenario: Stalled connections stay within the documented bound
 
-- **WHEN** 8 connections at the default limits each send a refused write of 8,380,000 bytes and 4 reads of a 1 MiB value, and never read
-- **THEN** the server's resident memory grows by less than the documented worst case per connection
+- **WHEN** 8 connections at the default limits each send a refused write as large as the frame limit allows and 4 reads of a 1 MiB value, and never read
+- **THEN** the server's peak resident memory grows by less than the documented worst case per connection
 
 #### Scenario: A subscriber that never reads gets a reset instead of growing
 

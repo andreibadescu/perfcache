@@ -61,11 +61,11 @@ impl Coherence {
         generation: u64,
         value: Option<(&Versioned, Option<Duration>)>,
     ) -> bool {
-        self.settle(l1, key, generation, value, false)
+        self.settle(l1, key, generation, value, None)
     }
 
     /// Ends a registration like [`Coherence::finish`]. With `replace`, the value
-    /// also replaces a cached copy with a higher version, as long as no
+    /// also replaces a cached copy at exactly that version, as long as no
     /// invalidation arrived meanwhile: a later one still removes it.
     fn settle(
         &self,
@@ -73,7 +73,7 @@ impl Coherence {
         key: &Arc<[u8]>,
         generation: u64,
         value: Option<(&Versioned, Option<Duration>)>,
-        replace: bool,
+        replace: Option<u64>,
     ) -> bool {
         let mut state = self.lock();
         let current = state.generation;
@@ -98,7 +98,7 @@ impl Coherence {
         let fresh = generation == current
             && newer
             && l1.get(key).is_none_or(|cached| {
-                replace
+                replace == Some(cached.version)
                     || cached.version < value.version
                     || (cached.version, value.version) == (0, 0)
             });
@@ -162,16 +162,22 @@ impl<'a> Registration<'a> {
             .finish(self.l1, &self.key, self.generation, value)
     }
 
-    /// Ends the registration of a refresh, replacing the stale copy with `value`
-    /// unless an invalidation or reset arrived meanwhile.
-    pub(crate) fn finish_replacing(mut self, value: &Versioned, ttl: Option<Duration>) -> bool {
+    /// Ends the registration of a refresh, replacing the stale copy at version
+    /// `stale` with `value`, unless an invalidation or reset arrived meanwhile or
+    /// the copy has changed.
+    pub(crate) fn finish_replacing(
+        mut self,
+        value: &Versioned,
+        ttl: Option<Duration>,
+        stale: u64,
+    ) -> bool {
         self.open = false;
         self.coherence.settle(
             self.l1,
             &self.key,
             self.generation,
             Some((value, ttl)),
-            true,
+            Some(stale),
         )
     }
 }

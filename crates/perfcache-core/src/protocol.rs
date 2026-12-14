@@ -217,10 +217,21 @@ pub fn declared_len(bytes: &[u8]) -> Option<usize> {
 pub struct SetHeader {
     /// The frame's total length, including the length field.
     pub len: usize,
+    /// The flags byte, which must be 0 in version 1.
+    pub flags: u8,
     /// The request id.
     pub request_id: u32,
     /// The length of the value.
     pub value_len: usize,
+}
+
+impl SetHeader {
+    /// Whether [`decode`] accepts the frame's length under `max_frame`, which
+    /// limits the length field's value, not the field itself.
+    #[must_use]
+    pub fn fits(&self, max_frame: u32) -> bool {
+        self.len - LENGTH_FIELD <= max_frame as usize
+    }
 }
 
 /// Reads the header of a `SET` frame at the start of `bytes` once its key length
@@ -232,6 +243,7 @@ pub fn peek_set(bytes: &[u8]) -> Option<SetHeader> {
         return None;
     }
     let len = declared_len(bytes)?;
+    let flags = *bytes.get(LENGTH_FIELD + 1)?;
     let request_id = u32::from_le_bytes(bytes.get(6..HEADER_LEN)?.try_into().ok()?);
     let key_len = u16::from_le_bytes(
         bytes
@@ -242,6 +254,7 @@ pub fn peek_set(bytes: &[u8]) -> Option<SetHeader> {
     let value_len = len.checked_sub(HEADER_LEN + 10 + usize::from(key_len))?;
     Some(SetHeader {
         len,
+        flags,
         request_id,
         value_len,
     })
@@ -649,9 +662,12 @@ mod tests {
         );
         let header = SetHeader {
             len: set.len(),
+            flags: 0,
             request_id: 9,
             value_len: 100,
         };
+        assert!(header.fits(u32::try_from(set.len()).unwrap() - 4));
+        assert!(!header.fits(u32::try_from(set.len()).unwrap() - 5));
         assert_eq!(peek_set(&set), Some(header));
         assert_eq!(peek_set(&set[..HEADER_LEN + 10]), Some(header));
         assert_eq!(peek_set(&set[..HEADER_LEN + 9]), None);

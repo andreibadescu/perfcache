@@ -377,6 +377,8 @@ impl Client {
         }
         // Registered before the loader runs, so an invalidation during it is seen.
         let registration = Registration::begin(&inner.coherence, &inner.l1, &key);
+        // The copy a refresh may replace: never a newer one this client writes meanwhile.
+        let stale = inner.l1.get(&key[..]).map(|cached| cached.version);
         inner.metrics.loader_calls.fetch_add(1, Ordering::Relaxed);
         let loaded: Arc<[u8]> = load(key.clone()).await.map_err(LoadError::new)?.into();
         let ttl = inner.config.time_to_live;
@@ -393,8 +395,8 @@ impl Client {
         };
         // A refresh replaces the stale copy even though L2 did not take the new
         // value, or every later stale read would call the loader again.
-        if refresh {
-            registration.finish_replacing(&local, ttl);
+        if let (true, Some(stale)) = (refresh, stale) {
+            registration.finish_replacing(&local, ttl, stale);
         } else {
             registration.finish(Some((&local, ttl)));
         }

@@ -503,8 +503,9 @@ fn stalled_connections_stay_within_the_documented_bound() {
         assert_eq!(reply(written).status, Status::Ok);
     });
     let before = process.resident_bytes();
-    // A refused write just within the frame limit, then reads that fill the reply budget.
-    let mut frames = vec![set(b"refused", &vec![b'x'; 8_380_000], 0)];
+    // A refused write as large as a frame can be (its length field holds exactly
+    // 8 MiB), then reads that fill the reply budget.
+    let mut frames = vec![set(b"refused", &vec![b'x'; 8_388_585], 0)];
     frames.extend((0..4).map(|_| Frame::Get {
         key: b"big".to_vec(),
     }));
@@ -517,9 +518,10 @@ fn stalled_connections_stay_within_the_documented_bound() {
         })
         .collect();
     std::thread::sleep(Duration::from_secs(2));
-    let per_connection = process.resident_bytes().saturating_sub(before) / 8;
+    // The peak counts copies that lived only while a request was handled.
+    let per_connection = process.peak_resident_bytes().saturating_sub(before) / 8;
     println!(
-        "{} KiB per stalled connection, bound {} KiB",
+        "{} KiB per stalled connection at the peak, bound {} KiB",
         per_connection / 1024,
         BOUND / 1024
     );

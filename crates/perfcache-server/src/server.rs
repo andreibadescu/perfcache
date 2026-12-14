@@ -427,8 +427,9 @@ impl Connection<'_> {
                 // so it is never copied out only to be dropped.
                 if let Some(set) = protocol::peek_set(&buffer[start..])
                     && self.handshaken
+                    && set.flags == 0
                     && set.value_len > max_value
-                    && set.len <= max_frame as usize
+                    && set.fits(max_frame)
                 {
                     if buffer.len() - start < set.len {
                         break;
@@ -757,8 +758,9 @@ async fn write_loop(
 ) -> io::Result<()> {
     let max_frame = state.config.max_frame as usize;
     let mut buffer = Vec::with_capacity(FLUSH_BYTES);
-    // Budget shares of the replies in `buffer`, returned once it is written.
-    let mut held = Vec::new();
+    // Replies taken from the queue, with their budget shares, until written.
+    let mut pending: Vec<Queued> = Vec::new();
+    let mut pending_bytes = 0;
     let mut invalidations: Vec<(Vec<u8>, u64)> = Vec::new();
     let mut reset_pending = false;
     let mut open = true;
@@ -766,19 +768,19 @@ async fn write_loop(
         tokio::select! {
             biased;
             reply = replies.recv() => match reply {
-                Some((bytes, permit)) => {
-                    take_reply(&mut buffer, bytes);
-                    held.push(permit);
+                Some(queued) => {
+                    pending_bytes += queued.0.len();
+                    pending.push(queued);
                 }
                 None => open = false,
             },
             Some(push) = pushes.recv() => reset_pending |= take_push(push, &subscriber, &mut invalidations, &mut buffer),
         }
-        while buffer.len() < FLUSH_BYTES {
+        while pending_bytes < FLUSH_BYTES {
             match replies.try_recv() {
-                Ok((bytes, permit)) => {
-                    take_reply(&mut buffer, bytes);
-                    held.push(permit);
+                Ok(queued) => {
+                    pending_bytes += queued.0.len();
+                    pending.push(queued);
                 }
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     open = false;
@@ -790,6 +792,8 @@ async fn write_loop(
         while let Ok(push) = pushes.try_recv() {
             reset_pending |= take_push(push, &subscriber, &mut invalidations, &mut buffer);
         }
+        pending_bytes = 0;
+        write_replies(&mut writer, &mut pending, &mut buffer).await?;
         let sent = invalidations.len() as u64;
         encode_invalidations(&mut invalidations, &mut buffer, max_frame);
         state
@@ -799,8 +803,7 @@ async fn write_loop(
         if !buffer.is_empty() {
             writer.write_all(&buffer).await?;
             buffer.clear();
-            held.clear();
-            // A large reply's buffer is not kept once its budget is returned.
+            // A large batch of invalidations does not keep its buffer.
             if buffer.capacity() > 2 * FLUSH_BYTES {
                 buffer = Vec::with_capacity(FLUSH_BYTES);
             }
@@ -815,14 +818,34 @@ async fn write_loop(
     writer.shutdown().await
 }
 
-/// Moves a large reply into an empty write buffer rather than copying it, so it is
-/// never held twice. Small replies are copied, so the buffer keeps its capacity.
-fn take_reply(buffer: &mut Vec<u8>, bytes: Vec<u8>) {
-    if buffer.is_empty() && bytes.len() >= FLUSH_BYTES {
-        *buffer = bytes;
-    } else {
-        buffer.extend_from_slice(&bytes);
+/// Writes replies in order: small ones gathered in `buffer`, large ones from their
+/// own allocation, so a large reply is never held twice. Each reply's budget share
+/// is returned once it has been written. Leaves `buffer` holding the small
+/// replies not yet written, after any pushes already in it.
+async fn write_replies(
+    writer: &mut OwnedWriteHalf,
+    pending: &mut Vec<Queued>,
+    buffer: &mut Vec<u8>,
+) -> io::Result<()> {
+    let mut held = Vec::new();
+    for (bytes, permit) in pending.drain(..) {
+        if bytes.len() < FLUSH_BYTES {
+            buffer.extend_from_slice(&bytes);
+            held.push(permit);
+            continue;
+        }
+        if !buffer.is_empty() {
+            writer.write_all(buffer).await?;
+            buffer.clear();
+            held.clear();
+        }
+        writer.write_all(&bytes).await?;
     }
+    if !buffer.is_empty() {
+        writer.write_all(buffer).await?;
+        buffer.clear();
+    }
+    Ok(())
 }
 
 /// Takes one queued push. Returns `true` for a reset.
