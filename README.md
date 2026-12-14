@@ -37,6 +37,11 @@ On the macOS host, install Colima, then:
 Everything builds and runs in the development container. See
 [Development](docs/src/development.md) before changing anything.
 
+## Security
+
+perfcache has no authentication and no TLS, so run it only where trusted clients
+alone can reach it. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
